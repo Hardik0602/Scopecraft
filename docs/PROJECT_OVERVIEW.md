@@ -1,0 +1,179 @@
+# ServiceNow Assist: Project Overview
+
+*A local-first AI development assistant for ServiceNow developers.*
+
+> **Status:** Design stage. This document explains what the project is meant to do and how it is meant to work. The software is not built yet, and several assumptions are still being validated (marked **[to be validated]**).
+>
+> **Independence notice:** "ServiceNow Assist" is a working title. This is an independent project. It is not made by, endorsed by, or affiliated with ServiceNow, and it is not ServiceNow's own "Now Assist" product. ServiceNow is a trademark of ServiceNow, Inc.
+
+---
+
+## 1. The Problem
+
+ServiceNow developers increasingly want AI help with scripting, flows, integrations and architecture. Two things get in the way:
+
+1. **Confidentiality.** Real projects contain customer-specific table names, field names, instance URLs, credentials and business logic. Pasting that into a cloud AI tool may breach a client contract or security policy.
+2. **Accuracy.** General AI models often get ServiceNow details wrong, such as invented API methods or advice for the wrong release, because platform behavior changes between releases.
+
+## 2. The Idea
+
+Run the AI **on the developer's own computer** by default, give it a **local copy of the official ServiceNow documentation** for the right release, and put a **safety gate** in front of any cloud model so that, when the cloud is genuinely needed, sensitive details are masked first and the developer can review what is sent.
+
+* **Local first.** A model runs on the developer's Mac. Day-to-day questions are answered locally.
+* **Grounded in official docs.** The assistant looks things up in a local, release-specific copy of the documentation instead of guessing.
+* **Controlled cloud fallback.** For hard problems the assistant can use a stronger cloud model, but only through a gate that redacts sensitive data and, by default, asks the developer to approve the exact text before it leaves. Cloud use can be switched off globally or per project.
+
+## 3. Who It Is For
+
+ServiceNow developers, architects and administrators, especially those on confidential, sensitive or commercial projects who want AI support while limiting what is exposed.
+
+## 4. What You Get
+
+| Capability | What it means in practice |
+|---|---|
+| **Local AI assistant** | Ask for Business Rules, Script Includes, client scripts, flows, integration designs and reviews, answered by a model running on your machine |
+| **Release-aware knowledge** | A local vault of ServiceNow documentation built for the release your instance runs; you set the release once in a config file |
+| **Conditional redaction** | For confidential projects, custom table prefixes, company-specific fields, hostnames, instance URLs, credentials and secrets are replaced by placeholders before any cloud call, then restored in the answer |
+| **Hybrid routing** | Local by default; escalates to a cloud model on clear rules (you ask, the local model fails, the request is too large, or it is a complex architecture task) |
+| **Project history** | Each project keeps an append-only log of decisions and a generated mind map, so the assistant can pick up context between sessions |
+| **Coding standards built in** | The assistant is instructed to follow ServiceNow best practices (scoped apps, no hardcoded values, GlideRecord/GlideAjax practices, ACL awareness) and to flag security, performance and upgrade-safety concerns |
+
+## 5. How It Works
+
+```
+ Developer  (OpenChamber web/desktop UI, or OpenCode in the terminal)
+        |
+        v
+ +-----------------------------------+
+ |  Local proxy (the single gate)    |
+ |   - reads your settings           |
+ |   - chooses local or cloud        |
+ |   - redacts / restores sensitive  |
+ |     names on cloud calls          |
+ |   - asks you to approve cloud     |
+ |     payloads (by default)         |
+ +----------+------------------+-----+
+            |                  |
+            v                  v
+   Local model            Cloud model
+   (LM Studio, MLX)       (only when a rule triggers
+   default                 and the project allows it)
+
+ Documentation lookups: the assistant searches the local vault
+ (a fast local index over markdown notes) through a search tool.
+```
+
+**The building blocks**
+
+* **OpenCode** is an open-source AI coding agent that runs in the terminal. **OpenChamber** is a web and desktop interface for it. They are the same agent and the same sessions; use whichever you prefer.
+* **LM Studio** runs open models locally on Apple Silicon through Apple's MLX framework and offers them over an OpenAI-compatible API.
+* **The local proxy** is a small Python service. The agent talks only to the proxy, so redaction and routing cannot be skipped by the agent. The proxy, not the instruction file, is what enforces the safety rules.
+* **The knowledge vault** is a folder of markdown notes built from ServiceNow's official documentation repository for LLM use (Apache 2.0 licensed, one branch per release family, republished by ServiceNow roughly monthly). A local search index on top keeps lookups fast. The vault is an Obsidian vault: a normal folder of markdown notes that you browse and search in Obsidian. The assistant reads the files and a local index directly, so Obsidian does not need to be running for it to work.
+* **The config file** holds the settings, including the ServiceNow release. A command reads it to build or update the vault. The vault only changes when you run that command.
+* **The instruction file** (`AGENTS.md`) in each project tells the assistant the coding standards and working rules. It guides behavior; it does not enforce anything.
+* **The project history** is a decision log (the source of truth) plus a mind map generated from it. The mind map is for the human; the assistant reads the log.
+
+### A typical session
+
+1. The developer starts LM Studio's local server and the proxy, then opens the project in OpenChamber or OpenCode.
+2. They ask, for example, "Design an asynchronous Business Rule that creates a task when an incident is escalated."
+3. The assistant searches the vault for the configured release, then drafts the answer and code with the local model.
+4. If a routing rule calls for a stronger model and the project allows it, the proxy masks sensitive names and **pauses to ask for approval** (in the proxy's terminal, or on a small local web page). If approved, it sends the masked text and restores the real names in the reply. If denied, or if nobody answers before the timeout, nothing is sent.
+5. The developer gets the answer. The assistant records the key decision with a command that also regenerates the mind map.
+
+### The mind map
+
+A script generates the mind map from the decision log as an Obsidian Canvas file (`.canvas`) inside the same Obsidian vault as the documentation, under `projects/<projectName>/`. Documentation and project maps are viewed in one app, and map nodes can link to documentation notes. The script creates the file without Obsidian; Obsidian is the viewer.
+
+The documentation lives in a folder per release and is managed by the sync command. Your own notes go in a `custom/` folder that the sync never touches but the search index includes. The mind maps live in `projects/` and are never touched by the sync.
+
+## 6. Privacy and Safety Model
+
+* **Local by default.** Questions go to the local model unless a routing rule triggers a cloud call.
+* **Cloud fallback is on by default and can be turned off.** Set `allowCloud: false` on a project, or disable cloud globally, to keep everything local.
+* **Redaction before cloud.** Sensitive identifiers become reversible placeholders; the mapping stays on the developer's machine.
+* **Fail closed.** If redaction fails for any reason, the cloud call is blocked rather than sent.
+* **Approval (default on).** The developer sees the exact redacted text and approves it before it leaves. This can be turned off in the config; if it is, redaction still applies.
+* **Secrets stay out of files.** API keys are read from environment variables (or the system keychain), never stored in config or committed to git.
+* **Project mind maps share your Obsidian vault.** They contain project decisions, so for confidential projects do not keep that vault in a cloud-synced folder, or write the maps to a separate vault with a config setting.
+
+**What redaction cannot do.** Redaction hides names and secrets. It cannot hide *proprietary business logic*, because the logic itself is what the model needs to read. For work where the logic is the confidential part, keep the project local-only. Redaction reduces risk; it does not guarantee zero leakage.
+
+## 7. Requirements and Setup (planned)
+
+**Requirements**
+* An Apple Silicon Mac (the design targets a MacBook Air with 24GB of memory). Local models in the 7B to 14B range at 4-bit quantization are the realistic fit. **[to be validated]**
+* LM Studio, OpenCode, OpenChamber, Python 3.11 or newer, and git. Obsidian is used to browse the documentation vault and view project mind maps.
+* Optionally, an API key for a cloud model provider. The planned first choice is NVIDIA's free hosted NIM API, which offers open models through an OpenAI-compatible interface. The default model is NVIDIA's `nemotron-3-super-120b-a12b`, the one model confirmed working so far; others (Kimi, GLM, a larger Nemotron) are candidates once they work. **[to be validated]**
+
+**One-time setup, in order**
+1. Install the tools above.
+2. Download a local model in LM Studio and start its local server.
+3. Create the config file (`~/.snassist/config.yaml`) and set `instance.release`.
+4. If using a cloud model, create an API key (for NVIDIA, at build.nvidia.com), export it as an environment variable and put the variable's name in the config.
+5. Run `snassist vault sync` to build the documentation vault for your release, then open that folder as a vault in Obsidian.
+6. Start the proxy with `snassist proxy start`.
+7. Point OpenCode at the proxy (it is the agent's only model provider).
+
+**Per project:** run `snassist init` in the project folder (it copies the instruction file `AGENTS.md` into it), fill in the profile at the top of that file, then open the folder in OpenChamber or OpenCode.
+
+**Where things live:** global settings in `~/.snassist/` (config, docs cache, search index); the Obsidian vault at `~/Obsidian/ServiceNowVault` by default (official docs per release, your `custom/` notes, and project mind maps under `projects/`); per-project files in each project's `.snassist/` folder (project settings, decision log, redaction map); API keys only in environment variables. Nothing needs a system folder.
+
+## 8. Roadmap
+
+**Phase 0: prove the risky assumptions**
+* Measure a local model's speed, memory use and heat on a fanless laptop.
+* Confirm the agent can be pointed at the proxy and that all traffic, including tool output, goes through it.
+* Check the documentation repository's size, available release branches and quality.
+* Test the redaction on sanitized real scripts and measure leaks.
+* Confirm the approval prompt works without the agent timing out.
+* Test the default cloud model (`nemotron-3-super-120b-a12b`) on synthetic ServiceNow prompts, including tool calls, and find out why the other candidate models do not work.
+* Check the cloud provider's current terms on production use and prompt data.
+
+**Phase 1: working product**
+* Proxy with routing, redaction and approval.
+* Config-driven documentation vault builder.
+* Local search over the vault.
+* Project history and generated mind map.
+* Agent integration and instruction file.
+
+**Phase 2: later**
+* Deploying to a development instance through ServiceNow's SDK, REST, or an MCP server, with human approval before any write.
+* Generated tests using the Automated Test Framework.
+* Web and mobile dashboards.
+
+## 9. Limitations (stated plainly)
+
+* A small local model is weaker than a cloud model on complex design work. That is why the fallback exists.
+* Redaction cannot hide proprietary business logic (see section 6).
+* The documentation is a snapshot. ServiceNow republishes it roughly monthly, your vault updates only when you sync, and it may lag your instance.
+* The instruction file guides the assistant but does not enforce anything; the proxy enforces redaction, routing and approval.
+* Recording decisions in the project history depends on the assistant following its instructions, so check that entries appear.
+* All generated code must be reviewed and tested in a non-production instance before use.
+* The planned free cloud provider (NVIDIA NIM) has its own limits: free access is stated to be for prototyping and development, not production; it has a shared rate limit (reported around 40 requests per minute) and can be slow; and what it does with prompt data is not documented in the sources checked. Read NVIDIA's current terms before using it on client work, and keep sensitive projects local-only.
+* A very large vault can make Obsidian slow to open and index. How large the documentation is has not been checked yet; the likely fix is keeping only the release you use in the vault.
+* The project depends on third-party tools (OpenCode, OpenChamber, LM Studio, Obsidian) that change over time, and on several assumptions not yet validated.
+
+## 10. Frequently Asked Questions
+
+**Is this a ServiceNow product?** No. It is an independent project that uses ServiceNow's publicly available documentation repository.
+
+**Does my code go to the cloud?** Only if a routing rule triggers escalation and the project allows cloud use. Then it is redacted first, and by default you approve the exact text before it is sent.
+
+**Can I make sure nothing ever leaves my machine?** Yes. Set the project (or the whole install) to local-only.
+
+**Is the knowledge vault slow because it is plain files?** No. The files are the stored form; a local search index gives fast lookups. The main speed limit is the local model, so only a few relevant chunks are given to it at a time.
+
+**Do I need Obsidian?** It is the viewer for both the documentation vault and the project mind maps, so you will want it. The assistant itself reads the files and the local index directly and does not need Obsidian running.
+
+**Which ServiceNow release does it support?** Whichever releases the documentation repository publishes. You set your release once in the config file.
+
+**What happens when my instance upgrades?** Change the release in the config and re-run the vault command. The new release's vault is built next to the old one.
+
+**How do I change the release, or add or remove knowledge?** Release: edit `instance.release` in `~/.snassist/config.yaml`, then run `snassist vault sync`. Your own notes: add or delete markdown files in the vault's `custom/` folder, then run `snassist vault reindex`. Leave parts of the official docs out: set `docs.exclude` in the config, then run `snassist vault sync`. Do not hand-edit files in the release folders; the sync owns them and can overwrite changes. A project can pin its own release in its profile; blank means it follows the global config.
+
+**Does it connect to my ServiceNow instance?** Not in the first version. Direct instance integration is a later phase and will require human approval for any write.
+
+## 11. Summary
+
+ServiceNow Assist combines a local model, release-specific official documentation, and a redacting, approval-gated path to cloud models, so ServiceNow developers can get AI help grounded in the right docs while limiting what is exposed. Its limits are listed above, and it is still in the design stage.

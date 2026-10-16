@@ -1,0 +1,23 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(make:*)",
+      "Bash(pytest:*)",
+      "Bash(ruff:*)",
+      "Bash(mypy:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(~/.snassist/**)",
+      "Read(**/redaction.map*)",
+      "Read(~/.ssh/**)",
+      "Bash(env:*)",
+      "Bash(printenv:*)",
+      "Bash(git push:*)"
+    ]
+  }
+}

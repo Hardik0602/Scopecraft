@@ -1,0 +1,48 @@
+# Copy to ~/.snassist/config.yaml and edit. Never put an API key in this file.
+# Override the location with the SNASSIST_CONFIG environment variable.
+
+instance:
+  release: brazil          # release family; selects the docs branch (e.g. xanadu, yokohama, zurich, australia)
+  edition: ""                 # optional
+  alias: "dev-instance"       # label only; no URLs or credentials
+
+docs:
+  repo: https://github.com/ServiceNow/ServiceNowDocs.git
+  branchMap: {}               # optional override: release -> branch
+  clonePath: ~/.snassist/docs-cache
+  vaultPath: ~/Obsidian/ServiceNowVault   # Obsidian vault folder: docs per release, custom notes, project mind maps
+  includeNowSdkExplain: true
+  skipEmptyFiles: true
+  customDir: custom           # your own notes: <vaultPath>/<customDir>/ ; sync never touches it, the index includes it
+  exclude: []                 # glob patterns left out of the vault and index, e.g. ["markdown/legal/**"]
+
+local:
+  endpoint: http://127.0.0.1:1234/v1      # LM Studio server
+  model: ""                               # set after the M0 benchmark
+  maxContextTokens: 8192
+
+proxy:
+  listen: 127.0.0.1:8787
+  localToken: ""              # optional shared token header for local callers
+
+cloud:
+  enabled: true
+  provider: nvidia-nim
+  baseUrl: https://integrate.api.nvidia.com/v1   # verify against NVIDIA's current docs
+  model: nvidia/nemotron-3-super-120b-a12b       # the one model confirmed working so far
+  fallbackModels: []          # add models only after a direct test call succeeds
+  maxRequestsPerMinute: 30    # stay under the provider's shared limit (reported 40)
+  apiKeyEnv: NVIDIA_API_KEY   # NAME of the environment variable, never the key itself
+  requireApproval: true       # pause and ask before any cloud send
+  approvalMode: terminal      # terminal | web
+  approvalTimeoutSeconds: 120 # no answer = deny
+  failClosed: true
+  triggers: [user_request, local_error, context_overflow, complex_architecture]
+  complexArchitecturePatterns: ["architecture", "design review", "integration design"]
+
+redaction:
+  defaultProfile: ./redaction/default.yaml
+  secretsScan: true
+
+mindmap:
+  outputDir: ""               # blank = <docs.vaultPath>/projects ; set another folder to keep confidential maps out of a synced vault

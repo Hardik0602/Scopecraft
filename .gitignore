@@ -1,0 +1,55 @@
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+credentials*
+
+# Local config and project data (real ones live in ~/.snassist or per project)
+config.yaml
+.snassist/
+redaction/*.map
+redaction/*.map.*
+redaction/*.local.yaml
+
+# Generated knowledge base and caches (rebuildable with `snassist vault sync`)
+/vault/
+/docs-cache/
+*.sqlite
+*.sqlite3
+*.db
+/index/
+/embeddings/
+
+# Local models (if ever stored inside the project folder)
+/models/
+*.gguf
+*.safetensors
+*.npz
+mlx-models/
+
+# Logs
+*.log
+logs/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Claude Code personal settings (the shared .claude/settings.json is committed)
+.claude/settings.local.json
+
+# macOS / editors
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,162 @@
+# Execution Plan: Building ServiceNow Assist with Claude Code
+
+Claude Code is used only to build the project. The finished tool runs on OpenChamber/OpenCode, LM Studio and a cloud API key (NVIDIA NIM for now). Read `docs/DEVELOPMENT_GUIDE.md` for the specification of each part; this file says in what order to do the work and how to run each session.
+
+Nothing here gives time estimates. Size labels (S, M, L) are rough relative effort only.
+
+---
+
+## 1. Before you start
+
+**On your Mac**
+- Claude Code installed and signed in. Run it on the Mac, not a cloud sandbox: the spikes need your LM Studio, OpenCode, OpenChamber and network.
+- Python 3.11 or newer, git, and `make`.
+- LM Studio with one 7B to 14B 4-bit MLX model downloaded.
+- OpenCode and OpenChamber installed.
+- Obsidian installed.
+- An NVIDIA API key from build.nvidia.com, exported as `NVIDIA_API_KEY` in your shell profile. Claude Code must not read it (see `.claude/settings.json`).
+
+**Decide now (you can change later)**
+- Your ServiceNow release (for `instance.release`), and check that the docs repo has that branch: `git ls-remote --heads https://github.com/ServiceNow/ServiceNowDocs.git`.
+- A project name. "ServiceNow Assist" is close to ServiceNow's own "Now Assist" product; pick a distinct name before you share it. Renaming later touches the CLI name, so decide before M1 if you can.
+
+## 2. Create the repo (once)
+
+```
+mkdir servicenow-assist && cd servicenow-assist
+git init
+```
+
+Put the files from this package in place:
+
+```
+CLAUDE.md
+.gitignore
+.claude/settings.json
+config.example.yaml
+templates/AGENTS.md
+docs/DEVELOPMENT_GUIDE.md
+docs/PROJECT_OVERVIEW.md
+docs/EXECUTION_PLAN.md
+docs/decisions.md
+```
+
+Then:
+
+```
+git add .
+git commit -m "Add project spec, instructions and templates"
+```
+
+Do this before any key or config file exists, so `.gitignore` is in force from the first commit. In Claude Code, run `/permissions` once and check that the allow and deny rules from `.claude/settings.json` show up; the rule syntax may differ between versions. The deny rules reduce accidents. They are not a sandbox.
+
+## 3. How every session runs
+
+1. Open Claude Code in the repo folder, in plan mode.
+2. Use the milestone prompt (section 5). Claude reads `CLAUDE.md`, the guide and this plan, then proposes a plan.
+3. Read the plan. Correct it. Approve it.
+4. Claude implements with tests and runs `make check` (available from M1).
+5. Read the diff yourself. Run the commands Claude gives you for anything it could not run (LM Studio, OpenCode, the real API).
+6. Update `docs/decisions.md` with what you learned.
+7. Commit. Clear the chat context before the next milestone; the repo is the memory.
+
+Rules for you:
+- Synthetic data only until M5, M6 and M9 pass. No real client code, names or URLs in tests, prompts or fixtures.
+- Review redaction (M5), proxy and approval (M6) yourself, then run a second review in a fresh session that sees only the diff and the security checklist.
+- If a spike disproves an assumption, stop and decide before building on it.
+
+## 4. The plan, in order
+
+### Phase 0: prove the risky assumptions (M0, no product code)
+
+Some items need your hands; Claude Code can write throwaway scripts for the rest. Record every result in `docs/decisions.md`.
+
+| Spike | Who runs it | Pass means | If it fails |
+|---|---|---|---|
+| S1 Local model benchmark: tokens per second, memory, heat over 10+ minutes on a ServiceNow scripting prompt | You (LM Studio), Claude writes the prompt set | You find the speed and quality usable. Set your own bar; as a starting point, replies start within a few seconds and stay steady for 10 minutes | Try a smaller model or a shorter context; if nothing is usable, local-first needs a rethink |
+| S2 OpenCode with a custom provider pointed at a stub server that logs every request | Claude writes the stub; you run OpenCode | You can see every request OpenCode sends | Find the provider config syntax in OpenCode's docs; if custom providers are not possible, stop |
+| S3 Bypass check: does OpenCode send any other model calls (titles, summaries, sub-agents)? | Same stub | All calls reach the stub, or the extra calls can be disabled or routed | If some calls cannot be routed, redaction cannot be guaranteed; decide whether to accept this or choose another harness |
+| S4 Approval pause: how long OpenCode and OpenChamber wait on a slow response | Same stub with a delay | They wait at least the approval timeout, or a retry path works | Shorten the timeout, send keep-alive data, or use the "waiting, please retry" error path |
+| S5 `search_vault` as an MCP tool registered in OpenCode | You and Claude | OpenCode lists and calls the tool | Fall back to injecting retrieved context in the proxy |
+| S6 Docs repo: size, branch list, empty-file count, 10 sample searches; Obsidian speed with the real file count | Claude writes a script; you open the result in Obsidian | Size is workable and Obsidian is responsive | Sparse checkout, exclude sections, keep only the active release |
+| S7 Link format: can raw-GitHub links convert to relative links? | Claude | Conversion works on a sample | Leave links as they are; accept that internal links open on the web |
+| S8 Redaction prototype on synthetic scripts | Claude writes it; you review the leak report | Zero seeded identifiers or secrets in the output | Improve patterns; if logic leaks cannot be contained, say so in the README |
+| S9 Cloud model check: call `nvidia/nemotron-3-super-120b-a12b` with 20 synthetic ServiceNow prompts, including tool calls; record latency and the rate limit you hit; find the HTTP status for Kimi, Ultra and GLM | You run the real calls (key stays out of Claude's reach); Claude writes the script and scores the results | Good answers, working tool calls, usable speed | Try another provider through `baseUrl`; keep sensitive projects local-only |
+| S10 NVIDIA terms: read the current terms for the free endpoints on production use and prompt data | You | You are comfortable with the stated terms for your use | Do not use it on client work; switch provider or keep projects local-only |
+
+**Gate to leave Phase 0:** every assumption in `docs/decisions.md` is marked confirmed, changed or rejected, and you have chosen a local model and a cloud model.
+
+### Phase 1: foundation (M1 to M4)
+
+| Milestone | Size | Outcome |
+|---|---|---|
+| M1 Skeleton and config | M | Repo layout, tooling, `make check`, config models and validation, basic `snassist doctor` |
+| M2 Vault sync | L | `snassist vault sync` builds the Obsidian vault for your release from the config; exclude patterns, `custom/` untouched |
+| M3 Retrieval | M | Search index including `custom/` notes, `vault search`, `vault reindex`, the `search_vault` MCP tool |
+| M4 Proxy, local only | M | OpenCode runs a normal coding session through the proxy against LM Studio, with streaming and tool calls |
+
+**Gate to leave Phase 1:** you can open a real session in OpenChamber, ask a ServiceNow question, see the assistant search the vault and answer with the local model. No cloud involved yet.
+
+### Phase 2: safety and cloud (M5 and M6)
+
+| Milestone | Size | Outcome |
+|---|---|---|
+| M5 Redaction engine | L | Detection, placeholders, restore (including streaming), second-pass secret scan, fail-closed, `redact-preview` |
+| M6 Routing, cloud fallback and approval | L | Routing rules, NVIDIA client with rate limiting and retry, approval in terminal and web modes, project opt-out |
+
+**Gate to leave Phase 2 (nothing confidential before this):** the seeded-leak test shows zero leaks; every error path blocks; `allowCloud: false` provably makes no outbound call; with approval on, nothing is sent before approval; a real session survives an approval pause or the documented retry works. You have reviewed this code yourself and had a second review pass.
+
+### Phase 3: project memory and packaging (M7 and M8)
+
+| Milestone | Size | Outcome |
+|---|---|---|
+| M7 State and mind map | M | `snassist init`, `snassist state add`, append-only log, Obsidian Canvas mind map in the vault |
+| M8 Integration and docs | M | `docs/setup.md`, README with honest limits, templates and overview in sync with the real commands |
+
+**Gate:** a fresh machine, following `docs/setup.md` only, reaches a working session.
+
+### Phase 4: hardening (M9)
+
+Threat review against the security checklist in the guide, dependency audit, log review for leaks, error-message review, performance pass on the Mac.
+
+**Gate for real client work:** M5, M6 and M9 pass, and you have read NVIDIA's current terms and accept them for that client. Otherwise set `allowCloud: false` for that project.
+
+## 5. Prompts to start each session
+
+Paste into Claude Code in plan mode. Replace the milestone each time.
+
+**M0**
+> Read CLAUDE.md, docs/DEVELOPMENT_GUIDE.md, docs/EXECUTION_PLAN.md and docs/decisions.md. We are on M0, the feasibility spikes. Do not write product code. For each spike S1 to S10, tell me what throwaway script or prompt set you will write, what I must run myself on my Mac, and what output to paste back. Then wait for my approval.
+
+**M1 to M9**
+> Read CLAUDE.md, docs/DEVELOPMENT_GUIDE.md, docs/EXECUTION_PLAN.md and docs/decisions.md. We are on M<N>. State the milestone in two or three sentences, list the acceptance criteria, propose a plan with the files you will create, and list anything you cannot verify without my machine. Do not write code until I approve.
+
+**After a milestone, in a fresh session (security review for M5, M6, M9)**
+> Read the security checklist in docs/DEVELOPMENT_GUIDE.md section 9 and review this diff only. List any path where unredacted or unapproved content could reach a cloud endpoint, any place a secret could be logged, and any test that was weakened. Do not change code.
+
+## 6. Keeping it honest
+
+- Update `docs/decisions.md` at the end of every session.
+- Update `templates/AGENTS.md` and `docs/PROJECT_OVERVIEW.md` whenever a command or config key changes.
+- Never merge a milestone with failing `make check`.
+- If Claude says something works, ask for the command it ran and the output it saw.
+- If Claude Code starts working on a later milestone without being asked, stop it and bring it back to the current one.
+
+## 7. After the build: daily use and maintenance
+
+- **Start:** LM Studio server, then `snassist proxy start`, then open the project in OpenChamber.
+- **New project:** `snassist init`, fill in the profile at the top of the project's `AGENTS.md`.
+- **Change release:** edit `instance.release` in `~/.snassist/config.yaml`, then `snassist vault sync`.
+- **Add your own knowledge:** put notes in `<vault>/custom/`, then `snassist vault reindex`.
+- **Leave out parts of the official docs:** set `docs.exclude`, then `snassist vault sync`.
+- **Monthly:** `snassist vault sync`; `snassist doctor` warns when the vault is old.
+- **Cloud model changes:** edit `cloud.model` and `fallbackModels` in the config after a direct test call works.
+
+## 8. Known open items
+
+- Which release your instance runs.
+- Final project name.
+- Whether `nemotron-3-super-120b-a12b` is good enough on ServiceNow work and tool calls.
+- Why the other NVIDIA models do not work for you (the HTTP status tells you: 403 needs "Try API" on the model page, 404 means a wrong or removed ID).
+- NVIDIA's terms and prompt data handling for the free endpoints.
+- Whether OpenCode tolerates the approval pause, and whether it can be fully routed through the proxy.
