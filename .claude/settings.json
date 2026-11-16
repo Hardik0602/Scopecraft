@@ -7,16 +7,31 @@
       "Bash(mypy:*)",
       "Bash(git status:*)",
       "Bash(git diff:*)",
-      "Bash(git log:*)"
+      "Bash(git log:*)",
+      "Bash(git show:*)",
+      "Bash(git check-ignore:*)"
+    ],
+    "ask": [
+      "Bash(git commit:*)",
+      "Bash(git add:*)"
     ],
     "deny": [
       "Read(./.env)",
       "Read(./.env.*)",
+      "Read(./**/.env)",
+      "Read(./**/.env.*)",
       "Read(~/.snassist/**)",
       "Read(**/redaction.map*)",
       "Read(~/.ssh/**)",
+      "Read(~/.zshrc)",
+      "Read(~/.zprofile)",
+      "Read(~/.zshenv)",
+      "Read(~/.bash_profile)",
+      "Read(~/.bashrc)",
       "Bash(env:*)",
       "Bash(printenv:*)",
+      "Bash(export -p:*)",
+      "Bash(security find-generic-password:*)",
       "Bash(git push:*)"
     ]
   }

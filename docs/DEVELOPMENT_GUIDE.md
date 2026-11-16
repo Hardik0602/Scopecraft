@@ -1,7 +1,7 @@
 # Development Guide: Building ServiceNow Assist
 
 **Audience:** any AI coding agent (or developer) helping build this project.
-**How to use this file:** read it fully before writing code. It is the build specification. The companion files are `docs/PROJECT_OVERVIEW.md` (what and why), `docs/EXECUTION_PLAN.md` (the order of work and how to run each session), and `templates/AGENTS.md` (the runtime instructions the finished tool gives to its assistant inside user projects; it is a product file, not instructions for you, and do not confuse it with this guide or with `CLAUDE.md`). Claude Code is used only to build this project; the finished tool runs on OpenChamber/OpenCode, LM Studio and a cloud API key, and has no dependency on Claude Code or Anthropic's API.
+**How to use this file:** read it fully before writing code. It is the build specification. The companion files are `docs/PROJECT_OVERVIEW.md` (what and why), `docs/EXECUTION_PLAN.md` (the order of work and how to run each session), `docs/decisions.md` (spike results, decisions and open design questions), and `templates/AGENTS.md` (the runtime instructions the finished tool gives to its assistant inside user projects; it is a product file, not instructions for you, and do not confuse it with this guide or with `CLAUDE.md`). Claude Code is used only to build this project; the finished tool runs on OpenChamber/OpenCode, LM Studio and a cloud API key, and has no dependency on Claude Code or Anthropic's API.
 
 > Items marked **[VALIDATE]** are assumptions. Prove them with a small spike and record the result in `docs/decisions.md` before building on them. If a spike disproves an assumption, stop and tell the user rather than silently redesigning.
 
@@ -9,12 +9,12 @@
 
 ## 1. Goal in One Paragraph
 
-Build a local-first AI assistant for ServiceNow developers. A local Python proxy sits between an agent harness (OpenCode, with OpenChamber as its UI) and the models. It serves a local model (LM Studio, MLX) by default and can escalate to a cloud model only through a redaction gate that fails closed and, by default, waits for the user's approval of the exact redacted payload. Release-specific ServiceNow documentation lives in a local Obsidian vault (plain markdown) with a fast search index kept outside the vault. Each project keeps an append-only decision log and a generated mind map. A global config file, read by every component, holds settings such as the instance release.
+Build a local-first AI assistant for ServiceNow developers. A local Python proxy sits between an agent harness (OpenCode, with OpenChamber as its UI) and the models. It serves a local model (LM Studio, MLX) by default and can escalate to a cloud model only through a redaction gate that fails closed and, by default, waits for the user's approval of the exact redacted payload. Release-specific ServiceNow documentation lives in a local Obsidian vault (plain markdown) with a fast search index kept outside the vault. Each project keeps its settings in `.snassist/project.json`, an append-only decision log and a generated mind map. A global config file, read by every component, holds settings such as the instance release.
 
 ## 2. Non-Negotiable Rules
 
-1. **Never commit secrets.** No API keys, tokens, `.env` files, redaction maps, or real client data in the repo, tests, fixtures, logs or examples. API keys come from environment variables or the macOS Keychain.
-2. **Fail closed.** If redaction, mapping, policy evaluation or approval errors, the cloud call is blocked. No code path may send unredacted confidential content to a cloud endpoint.
+1. **Never commit secrets.** No API keys, tokens, `.env` files, redaction maps, redaction profiles with company terms, or real client data in the repo, tests, fixtures, logs or examples. API keys come from environment variables or the macOS Keychain. The cloud key must never be in the environment of a coding agent (including Claude Code); it is loaded only where the proxy or a user-run spike runs.
+2. **Fail closed.** If redaction, mapping, policy evaluation, project identification or approval errors, the cloud call is blocked. No code path may send unredacted confidential content to a cloud endpoint.
 3. **The proxy is the only egress to cloud models.** Nothing else in the codebase may call a cloud model endpoint directly.
 4. **No hardcoded settings.** Everything configurable lives in the global config or the project config; defaults live in one place.
 5. **Test data is synthetic.** Use invented company names, tables (`x_acme_widget`), fields (`u_acme_priority`) and fake secrets. Never paste real client scripts into tests.
@@ -40,7 +40,7 @@ Build a local-first AI assistant for ServiceNow developers. A local Python proxy
 | Lint/format | `ruff` (lint + format), `mypy` or `pyright` (type checks) |
 | Platform | macOS on Apple Silicon (primary); keep code portable where cheap |
 
-Hardware reality (MacBook Air, 24GB unified memory, fanless): local models are roughly 7B to 14B at 4-bit; keep default context modest (`maxContextTokens: 8192`) and do not assume the machine can hold a large model plus an embedding model plus apps. Every extra token of context slows a local model, so retrieval returns a few small chunks, not whole files. **[VALIDATE]** with a benchmark in M0.
+Hardware reality (MacBook Air, 24GB unified memory, fanless): local models are roughly 7B to 14B at 4-bit; keep default context modest (`maxContextTokens: 8192`) and do not assume the machine can hold a large model plus an embedding model plus apps. Every extra token of context slows a local model, so retrieval returns a few small chunks, not whole files. The agent's own system prompt and tool definitions also count against this limit. **[VALIDATE]** speed with a benchmark in M0, and the size of OpenCode's base prompt against `maxContextTokens` (A13).
 
 ## 4. Repository Layout
 
@@ -48,7 +48,10 @@ Hardware reality (MacBook Air, 24GB unified memory, fanless): local models are r
 servicenow-assist/
 ├── README.md
 ├── CLAUDE.md                       # build-time instructions for Claude Code (this repo only)
-├── .claude/settings.json           # Claude Code permissions for this repo
+├── .claude/
+│   ├── settings.json               # Claude Code permissions for this repo
+│   └── skills/                     # build workflow skills: start-milestone, finish-milestone,
+│                                   # security-review, record-decision, docs-sync, synthetic-test-data
 ├── .gitignore
 ├── Makefile                        # `make check` = ruff + type check + pytest (created in M1)
 ├── templates/
@@ -56,20 +59,22 @@ servicenow-assist/
 ├── pyproject.toml
 ├── config.example.yaml             # committed template; real config lives in ~/.snassist/
 ├── redaction/
-│   └── default.example.yaml        # committed template profile
+│   └── default.example.yaml        # committed template profile; real profile lives in ~/.snassist/redaction/
+├── spikes/                         # M0 throwaway scripts (committed); results in spikes/output/ (ignored)
 ├── src/snassist/
 │   ├── __init__.py
 │   ├── cli.py                      # typer app: init, vault, proxy, state, mindmap, redact-preview, doctor
 │   ├── config/
 │   │   ├── models.py               # pydantic models for global + project config
-│   │   └── loader.py               # find, parse, validate, merge (global <- project)
+│   │   ├── loader.py               # find, parse, validate, merge (global <- project)
+│   │   └── registry.py             # projectId -> project path (~/.snassist/projects.json)
 │   ├── vault/
 │   │   ├── sync.py                 # git fetch, convert, manifest, incremental update
 │   │   ├── convert.py              # markdown -> vault note with front matter
 │   │   ├── manifest.py
 │   │   └── index.py                # SQLite FTS5 build/query
 │   ├── proxy/
-│   │   ├── app.py                  # FastAPI app: /v1/chat/completions, /v1/models, /health, /approve
+│   │   ├── app.py                  # FastAPI app: /p/<projectId>/v1/..., /v1/..., /health, /approve
 │   │   ├── router.py               # routing rules -> local | cloud
 │   │   ├── upstream.py             # local and cloud clients (streaming)
 │   │   └── approval.py             # pending-approval queue, terminal prompt, local web page
@@ -97,13 +102,13 @@ servicenow-assist/
     ├── DEVELOPMENT_GUIDE.md        # this file
     ├── PROJECT_OVERVIEW.md
     ├── EXECUTION_PLAN.md
-    ├── decisions.md                # spike results and key decisions
+    ├── decisions.md                # spike results, key decisions, open design questions
     └── setup.md                    # exact setup steps (section 7.9), written in M8
 ```
 
 `AGENTS.md` is deliberately **not** in the repo root. If the repo itself is opened in OpenCode or OpenChamber for testing, a root `AGENTS.md` would be read as instructions for the build project instead of being the template for user projects.
 
-## 5. Gitignore (create in M1)
+## 5. Gitignore (create before the first commit)
 
 The repository must ignore everything that is secret, local, large, or regenerable.
 
@@ -115,14 +120,16 @@ The repository must ignore everything that is secret, local, large, or regenerab
 *.pem
 *.key
 secrets/
-credentials*
+/credentials*
 
 # Local config and project data (real ones live in ~/.snassist or per project)
-config.yaml
-.snassist/
+# Anchored with / so test fixtures or source folders with the same name are not hidden.
+/config.yaml
+/.snassist/
+redaction/*.yaml
+!redaction/*.example.yaml
 redaction/*.map
 redaction/*.map.*
-redaction/*.local.yaml
 
 # Generated knowledge base and caches (rebuildable with `snassist vault sync`)
 /vault/
@@ -132,6 +139,9 @@ redaction/*.local.yaml
 *.db
 /index/
 /embeddings/
+
+# Spike output (M0); scripts in spikes/ are committed, results are not
+/spikes/output/
 
 # Local models (if ever stored inside the project folder)
 /models/
@@ -165,7 +175,7 @@ build/
 .vscode/
 ```
 
-Notes: the leading `/` on `/vault/`, `/docs-cache/`, `/index/`, `/embeddings/` and `/models/` anchors them to the repo root. Without it, `vault/` would also match the source package `src/snassist/vault/` and git would silently ignore the vault code. Check with `git status` and `git check-ignore -v <path>` after creating new source folders. The real global config is `~/.snassist/config.yaml` (outside any repo), so only `config.example.yaml` is committed. LM Studio stores models in its own folder by default, so model files usually live outside the repo; the rules above are a safety net. Project state and mind-map files (`.snassist/`) hold project decisions; they are ignored by default and should be committed only to a private repo, and only if the client allows it. `.gitignore` does not remove files that were already committed; if a secret is ever committed, rotate it and purge it from history.
+Notes: the leading `/` anchors a pattern to the repo root. Without it, `vault/` would also match the source package `src/snassist/vault/`, and `.snassist/` or `config.yaml` would also hide test fixtures with those names, and git would silently ignore them. Tests should still build project folders under `tmp_path` rather than committing them. Check with `git status` and `git check-ignore -v <path>` after creating new source or fixture folders. The real global config is `~/.snassist/config.yaml` and the real redaction profile is `~/.snassist/redaction/default.yaml` (outside any repo), so only `config.example.yaml` and `redaction/default.example.yaml` are committed. LM Studio stores models in its own folder by default, so model files usually live outside the repo; the rules above are a safety net. Project state and mind-map files (`.snassist/` in user projects) hold project decisions; they are ignored by default and should be committed only to a private repo, and only if the client allows it. `.gitignore` does not remove files that were already committed; if a secret is ever committed, rotate it and purge it from history.
 
 ## 6. Configuration Specification
 
@@ -173,7 +183,7 @@ Notes: the leading `/` on `/vault/`, `/docs-cache/`, `/index/`, `/embeddings/` a
 
 ```yaml
 instance:
-  release: australia          # release family; selects the docs branch
+  release: brazil             # release family; selects the docs branch
   edition: ""                 # optional
   alias: "dev-instance"       # label only; no URLs or credentials
 docs:
@@ -199,15 +209,15 @@ cloud:
   model: nvidia/nemotron-3-super-120b-a12b   # the one model confirmed working for the user so far
   fallbackModels: []                # tried in order on 403/404/429/5xx or empty replies; add models only after they are confirmed working (see 7.4a)
   maxRequestsPerMinute: 30          # stay under the provider's shared limit (reported 40 RPM)
-  apiKeyEnv: NVIDIA_API_KEY         # env var NAME, never the key
+  apiKeyEnv: NVIDIA_API_KEY         # env var NAME, never the key; set only where the proxy runs
   requireApproval: true             # pause and ask before any cloud send
   approvalMode: terminal            # terminal | web
   approvalTimeoutSeconds: 120       # no answer = deny
   failClosed: true
   triggers: [user_request, local_error, context_overflow, complex_architecture]
-  complexArchitecturePatterns: ["architecture", "design review", "integration design"]   # case-insensitive keywords or regexes for the complex_architecture trigger
+  complexArchitecturePatterns: ["architecture", "design review", "integration design"]   # case-insensitive keywords or regexes, matched against the latest user message only
 redaction:
-  defaultProfile: ./redaction/default.yaml
+  defaultProfile: ~/.snassist/redaction/default.yaml   # holds company terms; never inside a repo
   secretsScan: true
 mindmap:
   outputDir: ""               # blank = <docs.vaultPath>/projects ; set another Obsidian vault folder to keep confidential project maps separate
@@ -217,13 +227,14 @@ mindmap:
 
 ```json
 {
+  "projectId": "string",
   "projectName": "string",
   "isConfidential": true,
   "allowCloud": true,
   "snRelease": null,
   "appScope": "x_company_app",
   "targetModule": "string",
-  "redactionProfilePath": "string",
+  "redactionProfilePath": null,
   "redactionMapPath": "./.snassist/redaction.map.json",
   "allowedCloudModels": [],
   "projectStatePath": "./.snassist/state.json",
@@ -232,13 +243,26 @@ mindmap:
 }
 ```
 
-**Merge rules:** project values override global values; `snRelease: null` inherits `instance.release`. Effective cloud use for a request is allowed only if `cloud.enabled` AND `project.allowCloud` are both true.
+**Project settings live only here.** `snassist init` asks the user for `projectName`, `isConfidential`, `allowCloud`, `appScope`, `snRelease` and `targetModule` and writes them to this file. `templates/AGENTS.md` never holds these values; it tells the assistant to read this file and never edit it. The user changes settings by rerunning `snassist init` or editing the file.
+
+**Merge rules:** project values override global values; `snRelease: null` inherits `instance.release`; `redactionProfilePath: null` uses `redaction.defaultProfile`. Effective cloud use for a request is allowed only if `cloud.enabled` AND `project.allowCloud` are both true AND the request's project was identified (6a).
+
+### 6a. Project identification
+
+The proxy is one process shared by every project, but `allowCloud`, `isConfidential`, the redaction profile and the redaction map are per project. So every request must say which project it belongs to.
+
+* `snassist init` assigns a random `projectId` (a short slug), writes it to `project.json`, and registers `projectId -> absolute project path` in `~/.snassist/projects.json`.
+* The project's OpenCode provider points at a project URL: `http://127.0.0.1:8787/p/<projectId>/v1`. `snassist init` prints the provider entry (and may offer to write it into the project's `opencode.json`). **[VALIDATE]** (A14) that OpenCode accepts a per-project provider base URL; if not, use a custom header set per project, and record the choice in `docs/decisions.md`.
+* For each request the proxy resolves `projectId` through the registry and loads that project's `project.json`.
+* **Fail closed:** a request with no project id, an unknown id, a missing or unreadable `project.json`, or a project path that no longer exists is treated as `isConfidential: true, allowCloud: false`. It may be served locally; it can never reach the cloud. The proxy logs the reason (without content).
 
 **Hard validation rules**
 * Reject any config field that looks like a literal API key; `apiKeyEnv` must be an environment variable name.
 * `proxy.listen` must bind to loopback (`127.0.0.1` or `::1`) unless the user passes an explicit `--allow-non-loopback` flag.
 * Expand `~` and resolve paths; refuse paths that escape expected roots when writing the vault.
 * `cloud.approvalTimeoutSeconds` must be a positive integer; a missing or invalid value defaults to the safe behavior (ask, then deny on timeout).
+* A missing or invalid `project.json` never raises cloud permissions: it is treated as confidential with cloud blocked.
+* Warn if `redaction.defaultProfile` or a project's `redactionProfilePath` resolves inside a git working tree.
 
 ## 7. Component Specifications
 
@@ -248,18 +272,18 @@ mindmap:
 
 **Steps**
 1. Load and validate config. Resolve branch = `docs.branchMap[release]` or the release name.
-2. List remote branches with `git ls-remote --heads <repo>`. If the branch is missing, exit with the list of available branches. **[VALIDATE]** which release branches exist.
+2. List remote branches with `git ls-remote --heads <repo>`. If the branch is missing, exit with the list of available branches. **[VALIDATE]** which release branches exist (in particular `brazil`).
 3. If `clonePath` has no clone: `git clone --depth 1 --single-branch --branch <branch> <repo> <clonePath>`. Otherwise `git fetch --depth 1 origin <branch>` and reset to `FETCH_HEAD`. **[VALIDATE]** repo size first; if it is very large, consider sparse checkout of `markdown/` and `llms.txt`.
 4. Walk `markdown/`. For each `.md`: skip files matching `docs.exclude`; skip and record empty or whitespace-only files; compute a content hash; compare with the manifest. If a file newly matches `docs.exclude`, treat it like a deleted source file (remove its note and index entries).
 5. For changed or new files, write the note to `<vaultPath>/<release>/<relative path>` with YAML front matter:
    ```yaml
    ---
-   release: australia
+   release: brazil
    source_repo: ServiceNow/ServiceNowDocs
    source_path: markdown/...
    source_commit: <sha>
    synced_at: <ISO-8601>
-   tags: [servicenow-docs, australia]
+   tags: [servicenow-docs, brazil]
    ---
    ```
    Keep the body unchanged except for two things so the notes work well in Obsidian: (a) convert absolute `raw.githubusercontent.com/ServiceNow/ServiceNowDocs/<branch>/markdown/...` links that point at a file present in the vault into relative links, so clicking them opens the note in Obsidian (leave every other link as it is); **[VALIDATE]** the real link format before implementing; (b) copy `llms.txt` to `<vaultPath>/<release>/llms.txt`.
@@ -290,12 +314,13 @@ mindmap:
 
 ### 7.3 Proxy (`snassist proxy start`)
 
-* Expose OpenAI-compatible `POST /v1/chat/completions` (streaming and non-streaming), `GET /v1/models`, `GET /health`, and the approval page (7.5).
+* Expose OpenAI-compatible endpoints per project: `POST /p/<projectId>/v1/chat/completions` (streaming and non-streaming) and `GET /p/<projectId>/v1/models`, plus `GET /health` and the approval page (7.5). The same endpoints without `/p/<projectId>` are served **local only** (6a).
+* Identify the project for every request as in 6a before any routing decision.
 * Pass through tool/function-calling fields unchanged for local requests; for cloud requests, redact tool call arguments and tool results too.
 * Default route: local (LM Studio). Escalate to cloud per routing rules (7.4) only when effective cloud use is allowed.
-* Never forward the agent's own provider credentials. The proxy holds the cloud key (read from the env var named in config).
+* Never forward the agent's own provider credentials. The proxy holds the cloud key (read from the env var named in config, or the Keychain).
 * Bind to loopback only. Support the optional `proxy.localToken` header check so other local processes cannot use the proxy by accident.
-* Redacting logger: logs never contain raw prompts, redaction maps or keys. Log metadata only (route chosen, token counts, latency, redaction counts, approval outcome).
+* Redacting logger: logs never contain raw prompts, redaction maps or keys. Log metadata only (project id, route chosen, token counts, latency, redaction counts, approval outcome).
 
 ### 7.4 Routing rules (`proxy/router.py`)
 
@@ -303,12 +328,14 @@ Decide with explicit, testable rules, not model self-assessment:
 
 | Trigger | Condition |
 |---|---|
-| `user_request` | The user explicitly asks for the cloud model (e.g. a `/cloud` marker in the message, or a header/field) |
-| `local_error` | The local call errors, times out, or returns an empty/invalid response |
-| `context_overflow` | Estimated prompt tokens exceed `local.maxContextTokens` |
-| `complex_architecture` | The request matches a configured keyword/regex list in the config (keep it simple and user-editable) |
+| `user_request` | The **latest user message** starts with the `/cloud` marker (or a header/field asks for cloud on this request) |
+| `local_error` | The local call errors, times out, or returns an empty/invalid response before any output was streamed to the agent |
+| `context_overflow` | Estimated prompt tokens (the whole request) exceed `local.maxContextTokens` |
+| `complex_architecture` | The **latest user message** matches a configured keyword/regex in `cloud.complexArchitecturePatterns` |
 
-If the chosen route is cloud but cloud is not allowed (disabled, `allowCloud: false`, or no key), return a clear error to the agent and **do not** fall back silently. Log the decision without content.
+Content triggers look only at the latest user message, never at the system prompt, tool output or earlier history; otherwise one `/cloud` or one keyword would send every later turn to the cloud. The `/cloud` marker is removed from the message before it is sent anywhere.
+
+If the chosen route is cloud but cloud is not allowed (disabled, `allowCloud: false`, unidentified project, or no key), return a clear error to the agent and **do not** fall back silently. Log the decision without content.
 
 ### 7.4a Cloud provider: NVIDIA NIM free hosted API (initial choice)
 
@@ -334,7 +361,7 @@ Only add a model to `fallbackModels` after a direct test call succeeds. A failin
 * **Latency:** the free tier is reported slow. Set request timeouts explicitly, stream responses, and keep approval and timeout settings consistent with them.
 * **Access errors:** some models return 403 until the user opens that model on build.nvidia.com and clicks "Try API". On 403/404 the proxy moves to the next model in `fallbackModels` and logs the model ID and status only. `snassist doctor` should report which listed models respond.
 * **Tool calling:** support is not verified per model. The bake-off must test tool calls through the proxy; a model that fails them must not be used for agent sessions.
-* **Key setup:** phone verification is needed to get a key. The key lives only in the env var named by `apiKeyEnv`.
+* **Key setup:** phone verification is needed to get a key. The key lives only in the env var named by `apiKeyEnv` (set where the proxy runs) or the Keychain.
 
 ### 7.5 Cloud approval (`proxy/approval.py`)
 
@@ -344,7 +371,7 @@ Only add a model to `fallbackModels` after a direct test call succeeds. A failin
 1. A cloud route is chosen, redaction succeeds, and the secrets second pass is clean.
 2. The proxy stores the redacted payload as a pending approval with an id and a deadline (`approvalTimeoutSeconds`).
 3. It asks the user:
-   * `approvalMode: terminal` (default): print the redacted payload and a prompt in the proxy's terminal; accept `y` / `n`.
+   * `approvalMode: terminal` (default): print the project name, the redacted payload and a prompt in the proxy's terminal; accept `y` / `n`.
    * `approvalMode: web`: serve the payload at `http://127.0.0.1:<port>/approve/<id>` with Approve and Deny buttons, and send a macOS notification pointing to it. Loopback only; the page must not load any external resources.
 4. The original request waits. Send periodic keep-alive data on streaming requests if needed so the agent does not time out. **[VALIDATE]** how long OpenCode waits on a pending request; if it is too short, return a clear "waiting for approval, please retry" error instead and keep the pending approval alive.
 5. **Approve:** send the redacted payload, restore placeholders in the reply, continue. **Deny, timeout, or any error:** send nothing and return a clear error to the agent.
@@ -355,6 +382,8 @@ Rules: never send before an explicit approval when the setting is on; the approv
 
 **Purpose:** replace sensitive items with stable, reversible placeholders before any cloud call, and restore them in the response.
 
+**Profile location:** the active profile is the project's `redactionProfilePath`, or `redaction.defaultProfile` (`~/.snassist/redaction/default.yaml`) when that is null. Profiles hold company terms, so they live outside any repository; the repo ships only `redaction/default.example.yaml`. A missing or invalid profile for a confidential project blocks cloud calls.
+
 **What to detect (configurable in the profile):**
 * Custom tables and fields: scoped names (`x_<vendor>_<app>_*`) and custom prefixes (`u_*`), plus user-listed names.
 * Company-specific terms: a user-defined list (names, product names, internal system names).
@@ -363,7 +392,7 @@ Rules: never send before an explicit approval when the setting is on; the approv
 * Optionally: sys_ids (32 hex chars), email addresses, IP addresses.
 * An **allowlist** of out-of-the-box identifiers that must not be redacted (`incident`, `task`, `sys_id`, `GlideRecord`, and so on), so the model still understands the platform. Keep it a user-editable file.
 
-**Placeholders:** typed and numbered, deterministic per project: `<TABLE_1>`, `<FIELD_3>`, `<TERM_2>`, `<HOST_1>`, `<SECRET_1>`. The same original string always maps to the same placeholder within a project. Placeholders must be unlikely to collide with real code.
+**Placeholders:** typed and numbered, deterministic per project: `<TABLE_1>`, `<FIELD_3>`, `<TERM_2>`, `<HOST_1>`, `<SECRET_1>`. The same original string always maps to the same placeholder within a project. Placeholders must be unlikely to collide with real code (including XML and Jelly markup); test restore on such content.
 
 **Mapping store:** `redactionMapPath` (per project, local only, git-ignored, file mode `0600`). Never log it or send it anywhere.
 
@@ -401,8 +430,8 @@ Rules: never send before an explicit approval when the setting is on; the approv
 
 | Command | Purpose |
 |---|---|
-| `snassist doctor` | Check config, LM Studio reachability, proxy status, API key env var present (name only, never print the value), vault freshness, git, optional tools; print fixes |
-| `snassist init` | Create `.snassist/project.json` and the state file, create the mind map in the Obsidian vault (with the cloud-sync warning from 7.7), offer to copy `templates/AGENTS.md` into the project as `AGENTS.md` if absent, and remind about `.gitignore` |
+| `snassist doctor` | Check config, LM Studio reachability, proxy status, API key env var present (name only, never print the value), vault freshness, git, optional tools, and the project registry (paths that no longer exist); print fixes |
+| `snassist init` | Ask for the project settings and write `.snassist/project.json` with a new `projectId`; register the project in `~/.snassist/projects.json`; create the state file; create the mind map in the Obsidian vault (with the cloud-sync warning from 7.7); print (or offer to write) the OpenCode provider entry for the project URL (6a); offer to copy `templates/AGENTS.md` into the project as `AGENTS.md` if absent; remind about `.gitignore`. Rerunning it on an initialized project shows the current settings and lets the user change them, keeping `projectId` |
 | `snassist vault sync` | Build/update vault (7.1) |
 | `snassist vault reindex` | Rebuild the search index from files on disk, including `custom/` (7.2) |
 | `snassist vault search "<q>"` | Query the index |
@@ -415,21 +444,21 @@ All commands: clear errors, non-zero exit codes on failure, `--help` text, and n
 
 ### 7.9 Agent integration and setup (OpenCode / OpenChamber)
 
-* Configure OpenCode with a custom OpenAI-compatible provider whose base URL is the proxy (`http://127.0.0.1:8787/v1`). **[VALIDATE]** the exact `opencode.json` provider syntax against current OpenCode docs; do not guess.
+* Configure OpenCode with a custom OpenAI-compatible provider whose base URL is the project's proxy URL (`http://127.0.0.1:8787/p/<projectId>/v1`, 6a). **[VALIDATE]** the exact `opencode.json` provider syntax, and whether it can be set per project, against current OpenCode docs; do not guess.
 * Register the `search_vault` MCP server with OpenCode. **[VALIDATE]** the syntax.
 * OpenChamber is a UI for OpenCode; it needs no model configuration of its own beyond connecting to the OpenCode server. **[VALIDATE]**
 * **Bypass risk:** confirm that OpenCode makes no other model calls (titles, summaries, sub-agents) that skip the proxy. If it can, disable or route them. Redaction depends on the proxy being the only path. Record the result in `docs/decisions.md`.
 * Ship `docs/setup.md` with these exact steps, in this order:
   1. Install LM Studio, OpenCode, OpenChamber, Python 3.11+, git, and Obsidian (to browse the docs vault and view mind maps).
   2. Download a local model in LM Studio and start its local server.
-  3. Create `~/.snassist/config.yaml` from `config.example.yaml`; set `instance.release`.
-  4. If using the cloud (default provider: NVIDIA NIM), create a key at build.nvidia.com, export it as `NVIDIA_API_KEY` (or another variable name set in `cloud.apiKeyEnv`), and, for any model that returns 403, open that model once on the site ("Try API"). The default model is `nvidia/nemotron-3-super-120b-a12b`.
+  3. Create `~/.snassist/config.yaml` from `config.example.yaml`; set `instance.release`. Create `~/.snassist/redaction/default.yaml` from `redaction/default.example.yaml` and add your company terms.
+  4. If using the cloud (default provider: NVIDIA NIM), create a key at build.nvidia.com and store it in the macOS Keychain, or export it as `NVIDIA_API_KEY` (or another variable name set in `cloud.apiKeyEnv`) only in the terminal where you run the proxy, not in your shell profile. For any model that returns 403, open that model once on the site ("Try API"). The default model is `nvidia/nemotron-3-super-120b-a12b`.
   5. Run `snassist vault sync`, then open `docs.vaultPath` as a vault in Obsidian.
   6. Run `snassist proxy start`.
-  7. Point OpenCode at the proxy and register the vault search tool.
-  8. Per project: `snassist init` (this copies the `AGENTS.md` template into the project), fill in the profile at the top of the project's `AGENTS.md`, open the folder in OpenChamber or OpenCode. The mind map appears in the Obsidian vault under `projects/<projectName>/`.
+  7. Register the vault search tool with OpenCode.
+  8. Per project: `snassist init` and answer its questions (they are saved in `.snassist/project.json`); add the printed provider entry to the project's OpenCode config if `init` did not write it; open the folder in OpenChamber or OpenCode. `init` copies the `AGENTS.md` template into the project. The mind map appears in the Obsidian vault under `projects/<projectName>/`.
   9. Day to day: start LM Studio's server and the proxy, then work in OpenChamber or OpenCode.
-  10. To change release: edit `instance.release` in the config, run `snassist vault sync`. To add your own knowledge: put notes in `<vaultPath>/custom/`, then run `snassist vault reindex`. To leave parts of the official docs out: set `docs.exclude`, then run `snassist vault sync`.
+  10. To change release: edit `instance.release` in the config, run `snassist vault sync`. To add your own knowledge: put notes in `<vaultPath>/custom/`, then run `snassist vault reindex`. To leave parts of the official docs out: set `docs.exclude`, then run `snassist vault sync`. To change a project's settings: rerun `snassist init`.
 
 ## 8. Milestones and Acceptance Criteria
 
@@ -437,17 +466,17 @@ Work one milestone at a time. Stop for the user's review at the end of each.
 
 **M0: Feasibility spikes (no product code)**
 * Local model benchmark on the target Mac: tokens/sec, memory, heat over a 10+ minute session, with a ServiceNow scripting prompt.
-* OpenCode with a custom provider pointed at a stub server; list every request OpenCode sends (to detect bypass paths); measure how long it waits on a slow response (for the approval pause).
-* Clone the docs repo shallowly: record size, branch list, empty-file count, and 10 sample searches.
+* OpenCode with a custom provider pointed at a stub server; list every request OpenCode sends (to detect bypass paths); measure how long it waits on a slow response (for the approval pause); record the token size of its first request against `local.maxContextTokens` (A13); check whether a per-project base URL or custom header reaches the stub (A14).
+* Clone the docs repo shallowly: record size, branch list (is `brazil` present?), empty-file count, and 10 sample searches.
 * Redaction prototype on synthetic scripts: measure leaks.
-* Cloud model check: the default is `nvidia/nemotron-3-super-120b-a12b` (the only model confirmed working so far). Run 20 synthetic ServiceNow prompts on it and score correct APIs, scoped-app pattern, no hardcoded values, working tool calls through the proxy, and latency. Find out why the other shortlisted models fail (record the HTTP status for each: 403 needs "Try API" registration, 404 means a wrong or removed ID) and, for any that start working, run the same prompts. Record the rate limit actually seen. Set `cloud.model` and `fallbackModels` from the results.
+* Cloud model check: the default is `nvidia/nemotron-3-super-120b-a12b` (the only model confirmed working so far). The user runs 20 synthetic ServiceNow prompts on it from their own terminal (the key never enters the coding agent's environment); score correct APIs, scoped-app pattern, no hardcoded values, working tool calls through the proxy, and latency. Find out why the other shortlisted models fail (record the HTTP status for each: 403 needs "Try API" registration, 404 means a wrong or removed ID) and, for any that start working, run the same prompts. Record the rate limit actually seen. Set `cloud.model` and `fallbackModels` from the results.
 * Read NVIDIA's current terms for the free endpoints and record what they say about production use and prompt data. Tell the user plainly what was found.
 * **Done when:** each assumption is marked confirmed, changed, or rejected, with evidence in `docs/decisions.md`.
 
 **M1: Project skeleton and config**
-* Repo layout, `pyproject.toml`, lint/type/test tooling, `.gitignore` (section 5), `config.example.yaml`.
-* Config models, loader, merge rules, validation, basic `snassist doctor`.
-* **Done when:** invalid configs give precise errors; tests cover merge and validation; a single local check command (`make check` or a script) passes.
+* Repo layout, `pyproject.toml`, lint/type/test tooling, `config.example.yaml`; confirm `.gitignore` (section 5) does not hide any source or fixture path.
+* Global and project config models, loader, merge rules, validation, project registry, basic `snassist doctor`.
+* **Done when:** invalid configs give precise errors; a missing or invalid `project.json` loads as confidential with cloud blocked; tests cover merge and validation; a single local check command (`make check` or a script) passes.
 
 **M2: Vault sync**
 * Implement 7.1 including manifest, incrementality, empty-file handling, `docs.exclude`, release switch, atomic swap, path-traversal rejection.
@@ -458,20 +487,20 @@ Work one milestone at a time. Stop for the user's review at the end of each.
 * **Done when:** a fixed set of 20 representative ServiceNow questions returns a relevant note in the top 5 for an agreed fraction (agree the target with the user, e.g. 70%), results respect the configured release, a note added to `custom/` is found after `vault reindex` and a removed one is gone, and a query returns in well under a second.
 
 **M4: Proxy, local only**
-* OpenAI-compatible endpoints, streaming, tool-call passthrough, health, loopback binding, redacting logger.
-* **Done when:** OpenCode can run a normal coding session through the proxy against LM Studio with streaming and tool calls working.
+* OpenAI-compatible endpoints per project (6a), streaming, tool-call passthrough, health, loopback binding, redacting logger.
+* **Done when:** OpenCode can run a normal coding session through the proxy against LM Studio with streaming and tool calls working; requests are matched to the right project; requests with no or an unknown project id are served locally and marked as cloud-blocked.
 
 **M5: Redaction engine**
-* Detection, allowlist, placeholders, mapping store, restore, streaming restore, secrets second pass, fail-closed, `redact-preview`.
+* Profile loading from outside the repo, detection, allowlist, placeholders, mapping store, restore, streaming restore, secrets second pass, fail-closed, `redact-preview`.
 * **Done when:** the seeded-leak corpus (synthetic scripts containing known custom names, hosts and fake secrets) produces zero leaks in the outbound payload; round-trip restore is exact; chunk-boundary tests pass; every error path blocks.
 
 **M6: Routing, cloud fallback and approval**
 * Rules in 7.4, generic OpenAI-compatible cloud client with the NVIDIA NIM settings in 7.4a (rate limiter, 429 backoff, model fallback on 403/404/5xx when a fallback model is configured, single retry then a clear error when it is not), approval flow in 7.5 (terminal and web modes, timeout = deny), project opt-out, clear errors.
-* **Done when:** each trigger is tested; `allowCloud: false` can never reach the cloud (a test asserts no outbound call); a mocked 429, 403 and timeout each trigger the documented backoff or fallback without leaking content; the limiter never exceeds `maxRequestsPerMinute`; approval denial and timeout send nothing; with approval on, no cloud request is made before approval; a real OpenCode session survives an approval pause (or the documented retry path works).
+* **Done when:** each trigger is tested; content triggers read only the latest user message (a test with `/cloud` or a keyword in history but not in the latest message stays local); `allowCloud: false` and an unidentified project can never reach the cloud (tests assert no outbound call); a mocked 429, 403 and timeout each trigger the documented backoff or fallback without leaking content; the limiter never exceeds `maxRequestsPerMinute`; approval denial and timeout send nothing; with approval on, no cloud request is made before approval; a real OpenCode session survives an approval pause (or the documented retry path works).
 
 **M7: Project state and mind map**
 * `snassist init`, `snassist state add`, append-only store, the Canvas renderer, determinism tests.
-* **Done when:** a new project is initialized and a populated mind map is produced; `state add` regenerates the map; the Canvas file is valid JSON, appears under `projects/<projectName>/` in the vault, and opens in Obsidian for entries containing quotes, brackets and long text; state edits are impossible through the API.
+* **Done when:** a new project is initialized with its settings in `project.json` and registered; a populated mind map is produced; `state add` regenerates the map; the Canvas file is valid JSON, appears under `projects/<projectName>/` in the vault, and opens in Obsidian for entries containing quotes, brackets and long text; state edits are impossible through the API.
 
 **M8: Integration and docs**
 * OpenCode/OpenChamber setup, `docs/setup.md`, README with honest limits, `templates/AGENTS.md` and `docs/PROJECT_OVERVIEW.md` kept in sync with the real command names and config keys.
@@ -483,12 +512,14 @@ Work one milestone at a time. Stop for the user's review at the end of each.
 ## 9. Security Checklist (review at M5, M6 and M9)
 
 - [ ] No code path sends unredacted confidential content to a cloud endpoint.
-- [ ] Cloud calls are impossible when `allowCloud` is false or cloud is disabled.
+- [ ] Cloud calls are impossible when `allowCloud` is false, cloud is disabled, or the request's project cannot be identified.
+- [ ] A missing or invalid `project.json` or redaction profile never results in a cloud call.
 - [ ] Redaction or approval failures block the call.
 - [ ] With approval on, nothing is sent before explicit approval; denial and timeout send nothing.
+- [ ] Routing content triggers read only the latest user message.
 - [ ] Redaction covers tool calls, tool results, history and attachments.
 - [ ] Proxy and approval page bind to loopback only by default and load no external resources.
-- [ ] No secrets in config, logs, state, the vault or git history; mapping file is `0600`.
+- [ ] No secrets in config, logs, state, the vault or git history; mapping file is `0600`; redaction profiles live outside the repo.
 - [ ] Logs hold metadata only; approval payloads exist only in memory.
 - [ ] Vault sync cannot write or delete outside its release folder, and never touches `custom/`, `projects/`, `.obsidian/` or `mindmap.outputDir`.
 - [ ] Search results label `custom` notes as the user's own, never as official documentation.
@@ -499,11 +530,11 @@ Work one milestone at a time. Stop for the user's review at the end of each.
 
 ## 10. Testing Strategy
 
-* **Unit tests:** config merge/validation, routing rules, placeholder determinism, restore (exact round-trip), streaming restore across chunk boundaries, secret patterns, state append-only behavior, Canvas determinism and valid JSON output, path-traversal rejection, approval state machine (approve, deny, timeout, error).
+* **Unit tests:** config merge/validation, project identification (known, unknown, missing, invalid), routing rules (latest message only), placeholder determinism, restore (exact round-trip), streaming restore across chunk boundaries, secret patterns, state append-only behavior, Canvas determinism and valid JSON output, path-traversal rejection, approval state machine (approve, deny, timeout, error).
 * **Property/fuzz tests:** random strings containing placeholder-like text must not break restore; random chunking of streams must give the same result as unchunked; random state text must not produce invalid Canvas JSON.
 * **Integration tests:** vault sync against a fixture git repo; proxy against mocked local and cloud servers (assert what the cloud mock actually received and when).
 * **Leak test:** a synthetic corpus with seeded identifiers and fake secrets; assert none appear in captured outbound payloads.
-* **Negative tests:** cloud disabled, key missing, redaction error, approval denied, approval timeout, local down with cloud not allowed.
+* **Negative tests:** cloud disabled, key missing, redaction error, approval denied, approval timeout, local down with cloud not allowed, unknown project, missing `project.json`, missing redaction profile.
 * Keep tests fast and offline by default; mark network tests clearly.
 
 ## 11. Definition of Done (per milestone)
@@ -516,20 +547,22 @@ Work one milestone at a time. Stop for the user's review at the end of each.
 
 ## 12. How to Work With the User
 
-* Start by reading `CLAUDE.md`, this guide, `docs/EXECUTION_PLAN.md` and `docs/PROJECT_OVERVIEW.md`, then restate the next milestone in two or three sentences, propose a plan, and wait for approval before writing code.
+* Start by reading `CLAUDE.md`, this guide, `docs/EXECUTION_PLAN.md`, `docs/PROJECT_OVERVIEW.md` and `docs/decisions.md`, then restate the next milestone in two or three sentences, propose a plan, and wait for approval before writing code. (`/start-milestone` does this.)
 * If a requirement is ambiguous or an assumption fails, ask a short, specific question with a recommended default.
 * Prefer simple, boring solutions (SQLite FTS before vector databases; plain files before services).
 * Do not add features outside the current milestone. List ideas for later in `docs/decisions.md` instead.
 * Never claim something works without having run it. Say what you ran and what you saw.
-* Keep `templates/AGENTS.md` and `docs/PROJECT_OVERVIEW.md` in sync with the real CLI command names and config keys as they are implemented; if you rename something, update the docs in the same change.
+* Keep `templates/AGENTS.md`, `config.example.yaml` and `docs/PROJECT_OVERVIEW.md` in sync with the real CLI command names and config keys as they are implemented; if you rename something, update the docs in the same change.
 
 ## 13. Known Open Questions
 
-* Which ServiceNow release does the user's instance run, and does the docs repo have that branch?
+* Does the docs repo have a `brazil` branch (the user's release)? If the name differs, set `docs.branchMap`.
 * Is `nvidia/nemotron-3-super-120b-a12b` good enough on ServiceNow prompts and tool calls, and why do the other shortlisted models (`moonshotai/kimi-k3`, `nvidia/nemotron-3-ultra-550b-a55b`, `z-ai/glm-5.3`) not work for the user (decide in M0)?
 * Do NVIDIA's free-endpoint terms allow the user's intended use, and what happens to prompt data? If not acceptable, switch `provider`/`baseUrl` to another OpenAI-compatible provider.
 * Final project name (the working title is close to ServiceNow's own "Now Assist" product; consider a distinct name before publishing).
 * Which local model gives acceptable speed and quality on the target Mac (decide after M0).
+* Does OpenCode's base prompt fit in `local.maxContextTokens` (A13)? If not, most requests would trigger `context_overflow`.
+* Can each project point OpenCode at its own proxy URL or header (A14)? If not, choose another way to identify projects before M4.
 * Whether OpenCode tolerates the approval pause (decide after M0 and confirm in M6).
 * How many files the real docs repo produces, and whether Obsidian stays responsive with them (decide mitigations in M0 and M2).
 * Whether the real docs link format can be converted to relative links as designed (check in M2).

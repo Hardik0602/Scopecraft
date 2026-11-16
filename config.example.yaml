@@ -2,7 +2,8 @@
 # Override the location with the SNASSIST_CONFIG environment variable.
 
 instance:
-  release: brazil          # release family; selects the docs branch (e.g. xanadu, yokohama, zurich, australia)
+  release: brazil             # release family; selects the docs branch (e.g. yokohama, zurich, australia, brazil)
+                              # check the branch exists: git ls-remote --heads https://github.com/ServiceNow/ServiceNowDocs.git
   edition: ""                 # optional
   alias: "dev-instance"       # label only; no URLs or credentials
 
@@ -14,12 +15,12 @@ docs:
   includeNowSdkExplain: true
   skipEmptyFiles: true
   customDir: custom           # your own notes: <vaultPath>/<customDir>/ ; sync never touches it, the index includes it
-  exclude: []                 # glob patterns left out of the vault and index, e.g. ["markdown/legal/**"]
+  exclude: []                 # glob patterns (relative to the release folder) left out of the vault and index, e.g. ["markdown/legal/**"]
 
 local:
   endpoint: http://127.0.0.1:1234/v1      # LM Studio server
   model: ""                               # set after the M0 benchmark
-  maxContextTokens: 8192
+  maxContextTokens: 8192                  # check against OpenCode's prompt size in M0 (assumption A13)
 
 proxy:
   listen: 127.0.0.1:8787
@@ -32,16 +33,17 @@ cloud:
   model: nvidia/nemotron-3-super-120b-a12b       # the one model confirmed working so far
   fallbackModels: []          # add models only after a direct test call succeeds
   maxRequestsPerMinute: 30    # stay under the provider's shared limit (reported 40)
-  apiKeyEnv: NVIDIA_API_KEY   # NAME of the environment variable, never the key itself
+  apiKeyEnv: NVIDIA_API_KEY   # NAME of the environment variable, never the key itself.
+                              # Set it only in the shell that runs `snassist proxy start`, not in your shell profile.
   requireApproval: true       # pause and ask before any cloud send
   approvalMode: terminal      # terminal | web
   approvalTimeoutSeconds: 120 # no answer = deny
   failClosed: true
   triggers: [user_request, local_error, context_overflow, complex_architecture]
-  complexArchitecturePatterns: ["architecture", "design review", "integration design"]
+  complexArchitecturePatterns: ["architecture", "design review", "integration design"]  # matched against the latest user message only
 
 redaction:
-  defaultProfile: ./redaction/default.yaml
+  defaultProfile: ~/.snassist/redaction/default.yaml   # holds your company terms; keep it out of any repo
   secretsScan: true
 
 mindmap:

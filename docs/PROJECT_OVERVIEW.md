@@ -34,7 +34,7 @@ ServiceNow developers, architects and administrators, especially those on confid
 | **Local AI assistant** | Ask for Business Rules, Script Includes, client scripts, flows, integration designs and reviews, answered by a model running on your machine |
 | **Release-aware knowledge** | A local vault of ServiceNow documentation built for the release your instance runs; you set the release once in a config file |
 | **Conditional redaction** | For confidential projects, custom table prefixes, company-specific fields, hostnames, instance URLs, credentials and secrets are replaced by placeholders before any cloud call, then restored in the answer |
-| **Hybrid routing** | Local by default; escalates to a cloud model on clear rules (you ask, the local model fails, the request is too large, or it is a complex architecture task) |
+| **Hybrid routing** | Local by default; escalates to a cloud model on clear rules (you ask with `/cloud`, the local model fails, the request is too large, or your latest message is a complex architecture task) |
 | **Project history** | Each project keeps an append-only log of decisions and a generated mind map, so the assistant can pick up context between sessions |
 | **Coding standards built in** | The assistant is instructed to follow ServiceNow best practices (scoped apps, no hardcoded values, GlideRecord/GlideAjax practices, ACL awareness) and to flag security, performance and upgrade-safety concerns |
 
@@ -46,6 +46,7 @@ ServiceNow developers, architects and administrators, especially those on confid
         v
  +-----------------------------------+
  |  Local proxy (the single gate)    |
+ |   - identifies the project        |
  |   - reads your settings           |
  |   - chooses local or cloud        |
  |   - redacts / restores sensitive  |
@@ -67,10 +68,10 @@ ServiceNow developers, architects and administrators, especially those on confid
 
 * **OpenCode** is an open-source AI coding agent that runs in the terminal. **OpenChamber** is a web and desktop interface for it. They are the same agent and the same sessions; use whichever you prefer.
 * **LM Studio** runs open models locally on Apple Silicon through Apple's MLX framework and offers them over an OpenAI-compatible API.
-* **The local proxy** is a small Python service. The agent talks only to the proxy, so redaction and routing cannot be skipped by the agent. The proxy, not the instruction file, is what enforces the safety rules.
+* **The local proxy** is a small Python service. The agent talks only to the proxy, so redaction and routing cannot be skipped by the agent. Each project talks to the proxy through its own address, so the proxy knows which project's settings apply. The proxy, not the instruction file, is what enforces the safety rules.
 * **The knowledge vault** is a folder of markdown notes built from ServiceNow's official documentation repository for LLM use (Apache 2.0 licensed, one branch per release family, republished by ServiceNow roughly monthly). A local search index on top keeps lookups fast. The vault is an Obsidian vault: a normal folder of markdown notes that you browse and search in Obsidian. The assistant reads the files and a local index directly, so Obsidian does not need to be running for it to work.
-* **The config file** holds the settings, including the ServiceNow release. A command reads it to build or update the vault. The vault only changes when you run that command.
-* **The instruction file** (`AGENTS.md`) in each project tells the assistant the coding standards and working rules. It guides behavior; it does not enforce anything.
+* **The config files** hold the settings: a global file (`~/.snassist/config.yaml`) with the ServiceNow release and model settings, and a per-project file (`.snassist/project.json`) written by `snassist init` with that project's confidentiality and cloud settings. A command reads the global file to build or update the vault. The vault only changes when you run that command.
+* **The instruction file** (`AGENTS.md`) in each project tells the assistant the coding standards and working rules. It guides behavior; it does not enforce anything, and it holds no settings.
 * **The project history** is a decision log (the source of truth) plus a mind map generated from it. The mind map is for the human; the assistant reads the log.
 
 ### A typical session
@@ -90,11 +91,12 @@ The documentation lives in a folder per release and is managed by the sync comma
 ## 6. Privacy and Safety Model
 
 * **Local by default.** Questions go to the local model unless a routing rule triggers a cloud call.
-* **Cloud fallback is on by default and can be turned off.** Set `allowCloud: false` on a project, or disable cloud globally, to keep everything local.
+* **Cloud fallback is on by default and can be turned off.** Set `allowCloud: false` for a project (in `.snassist/project.json`), or disable cloud globally, to keep everything local.
+* **Unknown project means local only.** If the proxy cannot tell which project a request belongs to, or the project's settings are missing or invalid, the request never goes to the cloud.
 * **Redaction before cloud.** Sensitive identifiers become reversible placeholders; the mapping stays on the developer's machine.
 * **Fail closed.** If redaction fails for any reason, the cloud call is blocked rather than sent.
 * **Approval (default on).** The developer sees the exact redacted text and approves it before it leaves. This can be turned off in the config; if it is, redaction still applies.
-* **Secrets stay out of files.** API keys are read from environment variables (or the system keychain), never stored in config or committed to git.
+* **Secrets stay out of files.** API keys are read from an environment variable set only where the proxy runs (or from the system keychain), never stored in config or committed to git. Your company-specific redaction terms live in `~/.snassist/`, outside any repository.
 * **Project mind maps share your Obsidian vault.** They contain project decisions, so for confidential projects do not keep that vault in a cloud-synced folder, or write the maps to a separate vault with a config setting.
 
 **What redaction cannot do.** Redaction hides names and secrets. It cannot hide *proprietary business logic*, because the logic itself is what the model needs to read. For work where the logic is the confidential part, keep the project local-only. Redaction reduces risk; it does not guarantee zero leakage.
@@ -110,34 +112,33 @@ The documentation lives in a folder per release and is managed by the sync comma
 1. Install the tools above.
 2. Download a local model in LM Studio and start its local server.
 3. Create the config file (`~/.snassist/config.yaml`) and set `instance.release`.
-4. If using a cloud model, create an API key (for NVIDIA, at build.nvidia.com), export it as an environment variable and put the variable's name in the config.
+4. If using a cloud model, create an API key (for NVIDIA, at build.nvidia.com), store it in the Keychain or load it only in the terminal where the proxy runs (not in your shell profile), and put the variable's name in the config.
 5. Run `snassist vault sync` to build the documentation vault for your release, then open that folder as a vault in Obsidian.
 6. Start the proxy with `snassist proxy start`.
 7. Point OpenCode at the proxy (it is the agent's only model provider).
 
-**Per project:** run `snassist init` in the project folder (it copies the instruction file `AGENTS.md` into it), fill in the profile at the top of that file, then open the folder in OpenChamber or OpenCode.
+**Per project:** run `snassist init` in the project folder and answer its questions (confidential or not, cloud allowed or not, app scope, release). It saves them in `.snassist/project.json`, copies the instruction file `AGENTS.md` into the project, and prints the OpenCode provider entry for this project. Then open the folder in OpenChamber or OpenCode.
 
-**Where things live:** global settings in `~/.snassist/` (config, docs cache, search index); the Obsidian vault at `~/Obsidian/ServiceNowVault` by default (official docs per release, your `custom/` notes, and project mind maps under `projects/`); per-project files in each project's `.snassist/` folder (project settings, decision log, redaction map); API keys only in environment variables. Nothing needs a system folder.
+**Where things live:** global settings in `~/.snassist/` (config, redaction profile, docs cache, search index); the Obsidian vault at `~/Obsidian/ServiceNowVault` by default (official docs per release, your `custom/` notes, and project mind maps under `projects/`); per-project files in each project's `.snassist/` folder (project settings, decision log, redaction map); API keys only in the Keychain or an environment variable set where the proxy runs. Nothing needs a system folder.
 
 ## 8. Roadmap
 
 **Phase 0: prove the risky assumptions**
 * Measure a local model's speed, memory use and heat on a fanless laptop.
-* Confirm the agent can be pointed at the proxy and that all traffic, including tool output, goes through it.
+* Confirm the agent can be pointed at the proxy, that all traffic, including tool output, goes through it, that its base prompt fits the local model's context, and that the proxy can tell projects apart.
 * Check the documentation repository's size, available release branches and quality.
-* Test the redaction on sanitized real scripts and measure leaks.
+* Test the redaction on synthetic scripts and measure leaks.
 * Confirm the approval prompt works without the agent timing out.
 * Test the default cloud model (`nemotron-3-super-120b-a12b`) on synthetic ServiceNow prompts, including tool calls, and find out why the other candidate models do not work.
 * Check the cloud provider's current terms on production use and prompt data.
 
-**Phase 1: working product**
-* Proxy with routing, redaction and approval.
-* Config-driven documentation vault builder.
-* Local search over the vault.
-* Project history and generated mind map.
-* Agent integration and instruction file.
+**Phases 1 to 4: working product**
+* Foundation: config, documentation vault builder, local search over the vault, proxy with the local model.
+* Safety and cloud: redaction, routing, approval.
+* Project history and generated mind map; agent integration and instruction file; setup guide.
+* Hardening: security review, dependency audit, performance pass.
 
-**Phase 2: later**
+**Later**
 * Deploying to a development instance through ServiceNow's SDK, REST, or an MCP server, with human approval before any write.
 * Generated tests using the Automated Test Framework.
 * Web and mobile dashboards.
@@ -160,7 +161,7 @@ The documentation lives in a folder per release and is managed by the sync comma
 
 **Does my code go to the cloud?** Only if a routing rule triggers escalation and the project allows cloud use. Then it is redacted first, and by default you approve the exact text before it is sent.
 
-**Can I make sure nothing ever leaves my machine?** Yes. Set the project (or the whole install) to local-only.
+**Can I make sure nothing ever leaves my machine?** Yes. Set the project (`allowCloud: false` in `.snassist/project.json`) or the whole install (`cloud.enabled: false`) to local-only.
 
 **Is the knowledge vault slow because it is plain files?** No. The files are the stored form; a local search index gives fast lookups. The main speed limit is the local model, so only a few relevant chunks are given to it at a time.
 
@@ -170,7 +171,7 @@ The documentation lives in a folder per release and is managed by the sync comma
 
 **What happens when my instance upgrades?** Change the release in the config and re-run the vault command. The new release's vault is built next to the old one.
 
-**How do I change the release, or add or remove knowledge?** Release: edit `instance.release` in `~/.snassist/config.yaml`, then run `snassist vault sync`. Your own notes: add or delete markdown files in the vault's `custom/` folder, then run `snassist vault reindex`. Leave parts of the official docs out: set `docs.exclude` in the config, then run `snassist vault sync`. Do not hand-edit files in the release folders; the sync owns them and can overwrite changes. A project can pin its own release in its profile; blank means it follows the global config.
+**How do I change the release, or add or remove knowledge?** Release: edit `instance.release` in `~/.snassist/config.yaml`, then run `snassist vault sync`. Your own notes: add or delete markdown files in the vault's `custom/` folder, then run `snassist vault reindex`. Leave parts of the official docs out: set `docs.exclude` in the config, then run `snassist vault sync`. Do not hand-edit files in the release folders; the sync owns them and can overwrite changes. A project can pin its own release with `snRelease` in `.snassist/project.json`; null means it follows the global config.
 
 **Does it connect to my ServiceNow instance?** Not in the first version. Direct instance integration is a later phase and will require human approval for any write.
 

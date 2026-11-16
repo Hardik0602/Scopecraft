@@ -5,14 +5,16 @@
 *.pem
 *.key
 secrets/
-credentials*
+/credentials*
 
 # Local config and project data (real ones live in ~/.snassist or per project)
-config.yaml
-.snassist/
+# Anchored with / so test fixtures or source folders with the same name are not hidden.
+/config.yaml
+/.snassist/
+redaction/*.yaml
+!redaction/*.example.yaml
 redaction/*.map
 redaction/*.map.*
-redaction/*.local.yaml
 
 # Generated knowledge base and caches (rebuildable with `snassist vault sync`)
 /vault/
@@ -22,6 +24,9 @@ redaction/*.local.yaml
 *.db
 /index/
 /embeddings/
+
+# Spike output (M0); scripts in spikes/ are committed, results are not
+/spikes/output/
 
 # Local models (if ever stored inside the project folder)
 /models/
