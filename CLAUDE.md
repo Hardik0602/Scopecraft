@@ -7,17 +7,20 @@ This repo builds `snassist`, a local-first AI assistant for ServiceNow developer
 2. `docs/EXECUTION_PLAN.md`: how each session runs, gates, and what to do when a spike fails.
 3. `docs/PROJECT_OVERVIEW.md`: what the product is and why.
 4. `docs/decisions.md`: spike results, decisions and open design questions so far.
+5. `docs/plans/M<n>.md`: the approved plan for the milestone in progress, if one exists.
 
 `templates/AGENTS.md` is a PRODUCT file that `snassist init` copies into users' ServiceNow projects. It is not instructions for you. Edit it only when a command name, config key or product behavior changes.
 
 ## Skills in this repo (`.claude/skills/`)
-- `/start-milestone M<n>`: begin a milestone (plan only, then stop).
+- `/start-milestone M<n>`: plan a milestone, stop for approval, then save the plan to `docs/plans/M<n>.md`.
+- `/resume-milestone M<n>`: continue a milestone in a new session from its saved plan.
 - `/finish-milestone M<n>`: make check, acceptance criteria, decisions.md, hand-off summary.
 - `/security-review [range]`: independent read-only review; run in a fresh session after M5, M6 and M9.
 - Loaded automatically when relevant: `record-decision`, `docs-sync`, `synthetic-test-data`. Follow them whenever they apply.
 
 ## How to work
 - One milestone at a time. Start in plan mode: read the files above, state the milestone in two or three sentences, propose a plan, and wait for my approval before writing code.
+- Keep the plan file current: tick each step when it is done and its tests pass, and add a Note for anything the next session must know.
 - Write tests with the code. Run `make check` (ruff, type check, pytest; created in M1) before saying a milestone is done.
 - When a milestone is done, summarize what changed, what you ran and saw, and what is still unverified. Then stop for my review. Do not start the next milestone.
 - Record spike results and decisions in `docs/decisions.md`. Put ideas outside the current milestone there too, not in code.
