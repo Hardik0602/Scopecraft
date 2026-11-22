@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- UI Page: x_acme_widget_dashboard (Acme Widgets / Project Bluebird) -->
+<j:jelly trim="false" xmlns:j="jelly:core" xmlns:g="glide" xmlns:j2="null" xmlns:g2="null">
+  <g:evaluate var="jvar_orders" object="true">
+    var gr = new GlideRecord('x_acme_widget_order');
+    gr.addQuery('u_acme_priority', 1);
+    gr.query();
+    gr;
+  </g:evaluate>
+  <h2>AcmeLink priority orders</h2>
+  <table class="table">
+    <j:while test="${jvar_orders.next()}">
+      <tr><td>${jvar_orders.number}</td><td>${jvar_orders.u_acme_cost_center}</td></tr>
+    </j:while>
+  </table>
+  <a href="https://acme-dev.service-now.example/x_acme_widget_order_list.do">All orders</a>
+</j:jelly>

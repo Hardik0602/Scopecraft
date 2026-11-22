@@ -1,6 +1,6 @@
 ---
 name: security-review
-description: Independent security review of a snassist diff against the guide's security checklist. Read-only; reports findings, never changes code. Run after M5, M6 and M9.
+description: Independent security review of a scopecraft diff against the guide's security checklist. Read-only; reports findings, never changes code. Run after M5, M6 and M9.
 disable-model-invocation: true
 context: fork
 agent: general-purpose

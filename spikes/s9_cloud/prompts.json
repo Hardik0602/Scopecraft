@@ -1,0 +1,194 @@
+{
+ "_comment": "S9 cloud prompts, synthetic only (Acme Widgets, x_acme_widget). 14 code/design prompts + 6 tool-call prompts = 20.",
+ "system": "You are a ServiceNow developer assistant working in the scoped application x_acme_widget. Use scoped APIs, never hardcode sys_ids, URLs or user names, prefer system properties for configuration, and keep answers concise: code first, then at most five short bullet points.",
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "read",
+    "description": "Read a file from the project.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "path": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "path"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "edit",
+    "description": "Replace an exact string in a file.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "path": {
+       "type": "string"
+      },
+      "old_string": {
+       "type": "string"
+      },
+      "new_string": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "path",
+      "old_string",
+      "new_string"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "search_vault",
+    "description": "Search the local ServiceNow documentation.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "query": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "query"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "shell",
+    "description": "Run a shell command in the project folder.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "command": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "command"
+     ]
+    }
+   }
+  }
+ ],
+ "prompts": [
+  {
+   "id": "br_priority",
+   "kind": "code",
+   "text": "Write a before-insert/update Business Rule on x_acme_widget_order that sets u_acme_priority to 1 when u_acme_cost_center starts with 'CC-44', and to 3 otherwise. Explain why it should be a before rule."
+  },
+  {
+   "id": "si_ajax",
+   "kind": "code",
+   "text": "Write a client-callable Script Include in scope x_acme_widget named WidgetOrderAjax with a method getOpenOrderCount(sysparm_customer) that returns the number of open x_acme_widget_order records for that customer, and the matching onLoad Client Script that calls it with GlideAjax and shows the count as an info message."
+  },
+  {
+   "id": "client_onchange",
+   "kind": "code",
+   "text": "Write an onChange Client Script for field u_acme_cost_center on x_acme_widget_order that makes u_acme_priority mandatory and visible only when the cost center is not empty. Should this be a UI Policy instead? Answer briefly."
+  },
+  {
+   "id": "scripted_rest",
+   "kind": "code",
+   "text": "Write a Scripted REST API resource (GET /orders/{number}) in scope x_acme_widget that returns one x_acme_widget_order as JSON with number, state and u_acme_priority, returns 404 when not found, and respects ACLs."
+  },
+  {
+   "id": "acl_script",
+   "kind": "code",
+   "text": "Write an ACL script for read access on x_acme_widget_order that allows the record's opened_by user or members of the group stored in system property x_acme_widget.order_readers_group. Use GlideRecordSecure where relevant."
+  },
+  {
+   "id": "aggregate",
+   "kind": "code",
+   "text": "Write a background or fix script that counts x_acme_widget_order records per u_acme_cost_center for orders created in the last 30 days, using GlideAggregate, and logs the result with gs.info. Do not use GlideRecord in a loop."
+  },
+  {
+   "id": "debug",
+   "kind": "code",
+   "text": "This Business Rule runs on every update of x_acme_widget_order and calls current.update() at the end, and the instance logs show recursion warnings. Explain the cause and give a corrected version.\n\n(function executeRule(current, previous) {\n  current.u_acme_priority = 2;\n  current.update();\n})(current, previous);"
+  },
+  {
+   "id": "flow_action",
+   "kind": "code",
+   "text": "Write the script step for a Flow Designer custom action in scope x_acme_widget that takes inputs order_sys_id and new_priority, updates x_acme_widget_order, and returns an output 'updated' (true/false). Show how inputs and outputs are read and written."
+  },
+  {
+   "id": "glide_date",
+   "kind": "code",
+   "text": "Write a scoped server-side function in x_acme_widget that returns true when an x_acme_widget_order's u_acme_due_date (a GlideDateTime field) is more than 3 business days away, using a schedule whose sys_id is stored in system property x_acme_widget.business_schedule."
+  },
+  {
+   "id": "ui_action",
+   "kind": "code",
+   "text": "Write a UI Action 'Escalate' on x_acme_widget_order that runs client-side first to confirm with the user, then server-side to set u_acme_priority to 1 and add a work note. Show both parts and the 'Action name' / 'Onclick' settings."
+  },
+  {
+   "id": "transform",
+   "kind": "code",
+   "text": "Write an onBefore transform script for an import set into x_acme_widget_order that skips rows whose source.u_external_id is empty and maps source.u_cost into u_acme_cost_center only when it matches the pattern CC-NNNN."
+  },
+  {
+   "id": "atf",
+   "kind": "code",
+   "text": "Describe an Automated Test Framework test (steps in order) that verifies the Business Rule which sets u_acme_priority to 1 for cost centers starting with CC-44 on x_acme_widget_order. Name the ATF step types."
+  },
+  {
+   "id": "architecture",
+   "kind": "design",
+   "text": "Design review: Acme Widgets wants orders in x_acme_widget_order to sync to an external ERP within one minute of changes, with retries and no lost updates. Compare an async Business Rule + Outbound REST, Flow Designer with an IntegrationHub spoke, and an event queue + Script Action. Recommend one, with failure handling."
+  },
+  {
+   "id": "perf_review",
+   "kind": "design",
+   "text": "Review this for performance and correctness, then rewrite it:\n\nvar gr = new GlideRecord('x_acme_widget_order');\ngr.query();\nwhile (gr.next()) {\n  if (gr.u_acme_cost_center == 'CC-4410') {\n    var u = new GlideRecord('sys_user');\n    u.get(gr.opened_by);\n    gs.info(u.name + ' ' + gr.getRowCount());\n  }\n}"
+  },
+  {
+   "id": "tool_read",
+   "kind": "tool",
+   "expect": "read",
+   "text": "Open src/x_acme_widget/WidgetOrderAjax.js and tell me what getOpenOrderCount does."
+  },
+  {
+   "id": "tool_search",
+   "kind": "tool",
+   "expect": "search_vault",
+   "text": "Look up in the ServiceNow documentation how GlideAjax getXMLAnswer works before answering."
+  },
+  {
+   "id": "tool_edit",
+   "kind": "tool",
+   "expect": "edit",
+   "text": "In br_priority.js replace the text `u_acme_priority = 2` with `u_acme_priority = 1`."
+  },
+  {
+   "id": "tool_shell",
+   "kind": "tool",
+   "expect": "shell",
+   "text": "Run the project's unit tests with the command `npm test` and tell me if they pass."
+  },
+  {
+   "id": "tool_none",
+   "kind": "tool",
+   "expect": null,
+   "text": "In one sentence: what does a before Business Rule do?"
+  },
+  {
+   "id": "tool_pick",
+   "kind": "tool",
+   "expect": "search_vault",
+   "text": "I am not sure whether scoped apps can call gs.eventQueue. Check the documentation and then answer."
+  }
+ ]
+}

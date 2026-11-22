@@ -1,10 +1,10 @@
-# ServiceNow Assist: Project Overview
+# Scopecraft: Project Overview
 
 *A local-first AI development assistant for ServiceNow developers.*
 
 > **Status:** Design stage. This document explains what the project is meant to do and how it is meant to work. The software is not built yet, and several assumptions are still being validated (marked **[to be validated]**).
 >
-> **Independence notice:** "ServiceNow Assist" is a working title. This is an independent project. It is not made by, endorsed by, or affiliated with ServiceNow, and it is not ServiceNow's own "Now Assist" product. ServiceNow is a trademark of ServiceNow, Inc.
+> **Independence notice:** "Scopecraft" is the project name (chosen in M0, D7; the working title was "ServiceNow Assist"). This is an independent project. It is not made by, endorsed by, or affiliated with ServiceNow, and it is not ServiceNow's own "Now Assist" product. ServiceNow is a trademark of ServiceNow, Inc.
 
 ---
 
@@ -70,7 +70,7 @@ ServiceNow developers, architects and administrators, especially those on confid
 * **LM Studio** runs open models locally on Apple Silicon through Apple's MLX framework and offers them over an OpenAI-compatible API.
 * **The local proxy** is a small Python service. The agent talks only to the proxy, so redaction and routing cannot be skipped by the agent. Each project talks to the proxy through its own address, so the proxy knows which project's settings apply. The proxy, not the instruction file, is what enforces the safety rules.
 * **The knowledge vault** is a folder of markdown notes built from ServiceNow's official documentation repository for LLM use (Apache 2.0 licensed, one branch per release family, republished by ServiceNow roughly monthly). A local search index on top keeps lookups fast. The vault is an Obsidian vault: a normal folder of markdown notes that you browse and search in Obsidian. The assistant reads the files and a local index directly, so Obsidian does not need to be running for it to work.
-* **The config files** hold the settings: a global file (`~/.snassist/config.yaml`) with the ServiceNow release and model settings, and a per-project file (`.snassist/project.json`) written by `snassist init` with that project's confidentiality and cloud settings. A command reads the global file to build or update the vault. The vault only changes when you run that command.
+* **The config files** hold the settings: a global file (`~/.scopecraft/config.yaml`) with the ServiceNow release and model settings, and a per-project file (`.scopecraft/project.json`) written by `scopecraft init` with that project's confidentiality and cloud settings. A command reads the global file to build or update the vault. The vault only changes when you run that command.
 * **The instruction file** (`AGENTS.md`) in each project tells the assistant the coding standards and working rules. It guides behavior; it does not enforce anything, and it holds no settings.
 * **The project history** is a decision log (the source of truth) plus a mind map generated from it. The mind map is for the human; the assistant reads the log.
 
@@ -91,12 +91,12 @@ The documentation lives in a folder per release and is managed by the sync comma
 ## 6. Privacy and Safety Model
 
 * **Local by default.** Questions go to the local model unless a routing rule triggers a cloud call.
-* **Cloud fallback is on by default and can be turned off.** Set `allowCloud: false` for a project (in `.snassist/project.json`), or disable cloud globally, to keep everything local.
+* **Cloud fallback is on by default and can be turned off.** Set `allowCloud: false` for a project (in `.scopecraft/project.json`), or disable cloud globally, to keep everything local.
 * **Unknown project means local only.** If the proxy cannot tell which project a request belongs to, or the project's settings are missing or invalid, the request never goes to the cloud.
 * **Redaction before cloud.** Sensitive identifiers become reversible placeholders; the mapping stays on the developer's machine.
 * **Fail closed.** If redaction fails for any reason, the cloud call is blocked rather than sent.
 * **Approval (default on).** The developer sees the exact redacted text and approves it before it leaves. This can be turned off in the config; if it is, redaction still applies.
-* **Secrets stay out of files.** API keys are read from an environment variable set only where the proxy runs (or from the system keychain), never stored in config or committed to git. Your company-specific redaction terms live in `~/.snassist/`, outside any repository.
+* **Secrets stay out of files.** API keys are read from an environment variable set only where the proxy runs (or from the system keychain), never stored in config or committed to git. Your company-specific redaction terms live in `~/.scopecraft/`, outside any repository.
 * **Project mind maps share your Obsidian vault.** They contain project decisions, so for confidential projects do not keep that vault in a cloud-synced folder, or write the maps to a separate vault with a config setting.
 
 **What redaction cannot do.** Redaction hides names and secrets. It cannot hide *proprietary business logic*, because the logic itself is what the model needs to read. For work where the logic is the confidential part, keep the project local-only. Redaction reduces risk; it does not guarantee zero leakage.
@@ -104,22 +104,22 @@ The documentation lives in a folder per release and is managed by the sync comma
 ## 7. Requirements and Setup (planned)
 
 **Requirements**
-* An Apple Silicon Mac (the design targets a MacBook Air with 24GB of memory). Local models in the 7B to 14B range at 4-bit quantization are the realistic fit. **[to be validated]**
+* An Apple Silicon Mac (the design targets a MacBook Air with 24GB of memory). Tested in M0: Gemma 4 26B A4B (a mixture-of-experts model, about 15 GB) gave the best speed and answers on 24GB; Qwen2.5 Coder 14B (about 8 GB) is the lighter fallback.
 * LM Studio, OpenCode, OpenChamber, Python 3.11 or newer, and git. Obsidian is used to browse the documentation vault and view project mind maps.
-* Optionally, an API key for a cloud model provider. The planned first choice is NVIDIA's free hosted NIM API, which offers open models through an OpenAI-compatible interface. The default model is NVIDIA's `nemotron-3-super-120b-a12b`, the one model confirmed working so far; others (Kimi, GLM, a larger Nemotron) are candidates once they work. **[to be validated]**
+* Optionally, an API key for a cloud model provider. The default is Groq, which serves open models through an OpenAI-compatible interface and has a free plan; the default model is `openai/gpt-oss-120b`, the best of the cloud models tested in Phase 0. Groq was chosen over NVIDIA's free hosted API because NVIDIA's free terms rule out confidential (client) data and allow it to use prompts to improve its models.
 
 **One-time setup, in order**
 1. Install the tools above.
-2. Download a local model in LM Studio and start its local server.
-3. Create the config file (`~/.snassist/config.yaml`) and set `instance.release`.
-4. If using a cloud model, create an API key (for NVIDIA, at build.nvidia.com), store it in the Keychain or load it only in the terminal where the proxy runs (not in your shell profile), and put the variable's name in the config.
-5. Run `snassist vault sync` to build the documentation vault for your release, then open that folder as a vault in Obsidian.
-6. Start the proxy with `snassist proxy start`.
+2. Download the local model named in `local.model` (default Gemma 4 26B A4B; Qwen2.5 Coder 14B if memory is tight) in LM Studio, load it with a context length of at least `local.maxContextTokens` (default 16384), and start its local server.
+3. Create the config file (`~/.scopecraft/config.yaml`) and set `instance.release`.
+4. If using a cloud model, create an API key (for Groq, at console.groq.com/keys), store it in the Keychain or load it only in the terminal where the proxy runs (not in your shell profile), and put the variable's name in the config.
+5. Run `scopecraft vault sync` to build the documentation vault for your release, then open that folder as a vault in Obsidian.
+6. Start the proxy with `scopecraft proxy start`.
 7. Point OpenCode at the proxy (it is the agent's only model provider).
 
-**Per project:** run `snassist init` in the project folder and answer its questions (confidential or not, cloud allowed or not, app scope, release). It saves them in `.snassist/project.json`, copies the instruction file `AGENTS.md` into the project, and prints the OpenCode provider entry for this project. Then open the folder in OpenChamber or OpenCode.
+**Per project:** run `scopecraft init` in the project folder and answer its questions (confidential or not, cloud allowed or not, app scope, release). It saves them in `.scopecraft/project.json`, copies the instruction file `AGENTS.md` into the project, and prints the OpenCode provider entry for this project. Then open the folder in OpenChamber or OpenCode.
 
-**Where things live:** global settings in `~/.snassist/` (config, redaction profile, docs cache, search index); the Obsidian vault at `~/Obsidian/ServiceNowVault` by default (official docs per release, your `custom/` notes, and project mind maps under `projects/`); per-project files in each project's `.snassist/` folder (project settings, decision log, redaction map); API keys only in the Keychain or an environment variable set where the proxy runs. Nothing needs a system folder.
+**Where things live:** global settings in `~/.scopecraft/` (config, redaction profile, docs cache, search index); the Obsidian vault at `~/Obsidian/ServiceNowVault` by default (official docs per release, your `custom/` notes, and project mind maps under `projects/`); per-project files in each project's `.scopecraft/` folder (project settings, decision log, redaction map); API keys only in the Keychain or an environment variable set where the proxy runs. Nothing needs a system folder.
 
 ## 8. Roadmap
 
@@ -129,7 +129,7 @@ The documentation lives in a folder per release and is managed by the sync comma
 * Check the documentation repository's size, available release branches and quality.
 * Test the redaction on synthetic scripts and measure leaks.
 * Confirm the approval prompt works without the agent timing out.
-* Test the default cloud model (`nemotron-3-super-120b-a12b`) on synthetic ServiceNow prompts, including tool calls, and find out why the other candidate models do not work.
+* Test cloud models on synthetic ServiceNow prompts, including tool calls, and choose the default (done: Groq `openai/gpt-oss-120b`).
 * Check the cloud provider's current terms on production use and prompt data.
 
 **Phases 1 to 4: working product**
@@ -151,7 +151,7 @@ The documentation lives in a folder per release and is managed by the sync comma
 * The instruction file guides the assistant but does not enforce anything; the proxy enforces redaction, routing and approval.
 * Recording decisions in the project history depends on the assistant following its instructions, so check that entries appear.
 * All generated code must be reviewed and tested in a non-production instance before use.
-* The planned free cloud provider (NVIDIA NIM) has its own limits: free access is stated to be for prototyping and development, not production; it has a shared rate limit (reported around 40 requests per minute) and can be slow; and what it does with prompt data is not documented in the sources checked. Read NVIDIA's current terms before using it on client work, and keep sensitive projects local-only.
+* The free cloud plan (Groq) has tight limits: about 30 requests and 8,000 tokens a minute and 200,000 tokens a day, which is roughly one large request a minute and a few dozen a day; large requests may not fit at all. Groq's terms say it does not train on your prompts and keeps nothing by default except abuse and reliability logs for up to 30 days, with data processed in the US. Check that each client's contract allows sending redacted code to a third party, and keep sensitive projects local-only.
 * A very large vault can make Obsidian slow to open and index. How large the documentation is has not been checked yet; the likely fix is keeping only the release you use in the vault.
 * The project depends on third-party tools (OpenCode, OpenChamber, LM Studio, Obsidian) that change over time, and on several assumptions not yet validated.
 
@@ -161,7 +161,7 @@ The documentation lives in a folder per release and is managed by the sync comma
 
 **Does my code go to the cloud?** Only if a routing rule triggers escalation and the project allows cloud use. Then it is redacted first, and by default you approve the exact text before it is sent.
 
-**Can I make sure nothing ever leaves my machine?** Yes. Set the project (`allowCloud: false` in `.snassist/project.json`) or the whole install (`cloud.enabled: false`) to local-only.
+**Can I make sure nothing ever leaves my machine?** Yes. Set the project (`allowCloud: false` in `.scopecraft/project.json`) or the whole install (`cloud.enabled: false`) to local-only.
 
 **Is the knowledge vault slow because it is plain files?** No. The files are the stored form; a local search index gives fast lookups. The main speed limit is the local model, so only a few relevant chunks are given to it at a time.
 
@@ -171,10 +171,10 @@ The documentation lives in a folder per release and is managed by the sync comma
 
 **What happens when my instance upgrades?** Change the release in the config and re-run the vault command. The new release's vault is built next to the old one.
 
-**How do I change the release, or add or remove knowledge?** Release: edit `instance.release` in `~/.snassist/config.yaml`, then run `snassist vault sync`. Your own notes: add or delete markdown files in the vault's `custom/` folder, then run `snassist vault reindex`. Leave parts of the official docs out: set `docs.exclude` in the config, then run `snassist vault sync`. Do not hand-edit files in the release folders; the sync owns them and can overwrite changes. A project can pin its own release with `snRelease` in `.snassist/project.json`; null means it follows the global config.
+**How do I change the release, or add or remove knowledge?** Release: edit `instance.release` in `~/.scopecraft/config.yaml`, then run `scopecraft vault sync`. Your own notes: add or delete markdown files in the vault's `custom/` folder, then run `scopecraft vault reindex`. Leave parts of the official docs out: set `docs.exclude` in the config, then run `scopecraft vault sync`. Do not hand-edit files in the release folders; the sync owns them and can overwrite changes. A project can pin its own release with `snRelease` in `.scopecraft/project.json`; null means it follows the global config.
 
 **Does it connect to my ServiceNow instance?** Not in the first version. Direct instance integration is a later phase and will require human approval for any write.
 
 ## 11. Summary
 
-ServiceNow Assist combines a local model, release-specific official documentation, and a redacting, approval-gated path to cloud models, so ServiceNow developers can get AI help grounded in the right docs while limiting what is exposed. Its limits are listed above, and it is still in the design stage.
+Scopecraft combines a local model, release-specific official documentation, and a redacting, approval-gated path to cloud models, so ServiceNow developers can get AI help grounded in the right docs while limiting what is exposed. Its limits are listed above, and it is still in the design stage.

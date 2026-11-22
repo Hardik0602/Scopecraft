@@ -7,16 +7,17 @@
 secrets/
 /credentials*
 
-# Local config and project data (real ones live in ~/.snassist or per project)
+# Local config and project data (real ones live in ~/.scopecraft or per project)
 # Anchored with / so test fixtures or source folders with the same name are not hidden.
 /config.yaml
+/.scopecraft/
 /.snassist/
 redaction/*.yaml
 !redaction/*.example.yaml
 redaction/*.map
 redaction/*.map.*
 
-# Generated knowledge base and caches (rebuildable with `snassist vault sync`)
+# Generated knowledge base and caches (rebuildable with `scopecraft vault sync`)
 /vault/
 /docs-cache/
 *.sqlite

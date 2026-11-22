@@ -1,6 +1,6 @@
-# ServiceNow Assist: build instructions for Claude Code
+# Scopecraft: build instructions for Claude Code
 
-This repo builds `snassist`, a local-first AI assistant for ServiceNow developers (Python 3.11+, CLI). Claude Code is used only to build it. The finished tool runs on OpenChamber/OpenCode, LM Studio and a cloud API key (NVIDIA NIM for now); it does not depend on Claude Code or Anthropic's API.
+This repo builds `scopecraft`, a local-first AI assistant for ServiceNow developers (Python 3.11+, CLI). Claude Code is used only to build it. The finished tool runs on OpenChamber/OpenCode, LM Studio and a cloud API key (Groq for now, see D5 in `docs/decisions.md`); it does not depend on Claude Code or Anthropic's API.
 
 ## Read first, in this order
 1. `docs/DEVELOPMENT_GUIDE.md`: the build spec. Follow its milestones in order (M0 to M9).
@@ -9,7 +9,7 @@ This repo builds `snassist`, a local-first AI assistant for ServiceNow developer
 4. `docs/decisions.md`: spike results, decisions and open design questions so far.
 5. `docs/plans/M<n>.md`: the approved plan for the milestone in progress, if one exists.
 
-`templates/AGENTS.md` is a PRODUCT file that `snassist init` copies into users' ServiceNow projects. It is not instructions for you. Edit it only when a command name, config key or product behavior changes.
+`templates/AGENTS.md` is a PRODUCT file that `scopecraft init` copies into users' ServiceNow projects. It is not instructions for you. Edit it only when a command name, config key or product behavior changes.
 
 ## Skills in this repo (`.claude/skills/`)
 - `/start-milestone M<n>`: plan a milestone, stop for approval, then save the plan to `docs/plans/M<n>.md`.
@@ -28,8 +28,8 @@ This repo builds `snassist`, a local-first AI assistant for ServiceNow developer
 - If an assumption marked [VALIDATE] fails, stop and tell me. Do not redesign silently.
 
 ## Hard rules
-- Never read, print, log or commit secrets: `.env*`, `~/.snassist/`, redaction maps, API keys, shell profiles, or environment variables that hold keys. Tests use fake keys and mocked servers, never the real NVIDIA key.
-- The real cloud key must not be in your environment. If you notice `NVIDIA_API_KEY` (or the variable named in `cloud.apiKeyEnv`) is set in your shell, do not read its value; tell me.
+- Never read, print, log or commit secrets: `.env*`, `~/.scopecraft/`, redaction maps, API keys, shell profiles, or environment variables that hold keys. Tests use fake keys and mocked servers, never a real cloud key.
+- The real cloud key must not be in your environment. If you notice `GROQ_API_KEY`, `NVIDIA_API_KEY`, `OPENROUTER_API_KEY` (or the variable named in `cloud.apiKeyEnv`) is set in your shell, do not read its value; tell me.
 - Test data is synthetic only: invented companies, tables (`x_acme_widget`), fields, hosts and fake secrets. Never paste real client code or names anywhere.
 - Fail closed: any redaction, mapping, policy, project-identification or approval error blocks the cloud call.
 - Only the proxy may call a cloud model. Cloud use is impossible when `allowCloud` is false, cloud is disabled, or the request's project cannot be identified.

@@ -1,6 +1,6 @@
 ---
 name: finish-milestone
-description: Close out the current snassist milestone. Runs make check, verifies acceptance criteria one by one, updates decisions.md, checks doc sync, and writes the hand-off summary. Never commits.
+description: Close out the current scopecraft milestone. Runs make check, verifies acceptance criteria one by one, updates decisions.md, checks doc sync, and writes the hand-off summary. Never commits.
 disable-model-invocation: true
 argument-hint: "[M0-M9]"
 ---

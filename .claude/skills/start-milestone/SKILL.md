@@ -1,6 +1,6 @@
 ---
 name: start-milestone
-description: Start work on one build milestone (M0 to M9) of snassist. Reads the spec, restates the milestone, lists acceptance criteria and proposes a plan, then stops for approval and saves the approved plan to docs/plans/.
+description: Start work on one build milestone (M0 to M9) of scopecraft. Reads the spec, restates the milestone, lists acceptance criteria and proposes a plan, then stops for approval and saves the approved plan to docs/plans/.
 disable-model-invocation: true
 argument-hint: "[M0-M9]"
 ---

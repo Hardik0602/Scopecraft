@@ -1,5 +1,5 @@
-# Copy to ~/.snassist/config.yaml and edit. Never put an API key in this file.
-# Override the location with the SNASSIST_CONFIG environment variable.
+# Copy to ~/.scopecraft/config.yaml and edit. Never put an API key in this file.
+# Override the location with the SCOPECRAFT_CONFIG environment variable.
 
 instance:
   release: brazil             # release family; selects the docs branch (e.g. yokohama, zurich, australia, brazil)
@@ -10,7 +10,7 @@ instance:
 docs:
   repo: https://github.com/ServiceNow/ServiceNowDocs.git
   branchMap: {}               # optional override: release -> branch
-  clonePath: ~/.snassist/docs-cache
+  clonePath: ~/.scopecraft/docs-cache
   vaultPath: ~/Obsidian/ServiceNowVault   # Obsidian vault folder: docs per release, custom notes, project mind maps
   includeNowSdkExplain: true
   skipEmptyFiles: true
@@ -19,8 +19,8 @@ docs:
 
 local:
   endpoint: http://127.0.0.1:1234/v1      # LM Studio server
-  model: ""                               # set after the M0 benchmark
-  maxContextTokens: 8192                  # check against OpenCode's prompt size in M0 (assumption A13)
+  model: gemma-4-26b-a4b-it-qat-mlx      # chosen in M0 (D4); needs ~15 GB. Lighter fallback: qwen2.5-coder-14b-instruct-mlx
+  maxContextTokens: 16384                 # OpenCode's trimmed base prompt is ~3K tokens (M0, A13/D3); load the model in LM Studio with at least this context
 
 proxy:
   listen: 127.0.0.1:8787
@@ -28,13 +28,13 @@ proxy:
 
 cloud:
   enabled: true
-  provider: nvidia-nim
-  baseUrl: https://integrate.api.nvidia.com/v1   # verify against NVIDIA's current docs
-  model: nvidia/nemotron-3-super-120b-a12b       # the one model confirmed working so far
+  provider: groq              # any OpenAI-compatible API; Groq chosen for its terms (D5)
+  baseUrl: https://api.groq.com/openai/v1
+  model: openai/gpt-oss-120b  # best cloud model in the M0 test (D5)
   fallbackModels: []          # add models only after a direct test call succeeds
-  maxRequestsPerMinute: 30    # stay under the provider's shared limit (reported 40)
-  apiKeyEnv: NVIDIA_API_KEY   # NAME of the environment variable, never the key itself.
-                              # Set it only in the shell that runs `snassist proxy start`, not in your shell profile.
+  maxRequestsPerMinute: 25    # Groq free plan allows 30 RPM; it also caps 8,000 tokens/min and 200,000/day
+  apiKeyEnv: GROQ_API_KEY     # NAME of the environment variable, never the key itself.
+                              # Set it only in the shell that runs `scopecraft proxy start`, not in your shell profile.
   requireApproval: true       # pause and ask before any cloud send
   approvalMode: terminal      # terminal | web
   approvalTimeoutSeconds: 120 # no answer = deny
@@ -43,7 +43,7 @@ cloud:
   complexArchitecturePatterns: ["architecture", "design review", "integration design"]  # matched against the latest user message only
 
 redaction:
-  defaultProfile: ~/.snassist/redaction/default.yaml   # holds your company terms; keep it out of any repo
+  defaultProfile: ~/.scopecraft/redaction/default.yaml   # holds your company terms; keep it out of any repo
   secretsScan: true
 
 mindmap:

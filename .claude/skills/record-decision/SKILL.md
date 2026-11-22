@@ -1,6 +1,6 @@
 ---
 name: record-decision
-description: Use whenever a spike result, design decision, changed assumption or out-of-scope idea needs to go into docs/decisions.md for the snassist build. Defines the format and evidence rules.
+description: Use whenever a spike result, design decision, changed assumption or out-of-scope idea needs to go into docs/decisions.md for the scopecraft build. Defines the format and evidence rules.
 ---
 
 # Recording in docs/decisions.md

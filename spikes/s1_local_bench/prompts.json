@@ -1,0 +1,14 @@
+{
+  "_comment": "S1 benchmark prompts. Synthetic only (Acme Widgets, scope x_acme_widget). Each asks for typical ServiceNow scripting so speed and quality can be judged together.",
+  "system": "You are a ServiceNow developer assistant working in the scoped application x_acme_widget. Use scoped APIs, never hardcode sys_ids, URLs or user names, prefer system properties for configuration, and keep answers concise: code first, then at most five short bullet points.",
+  "prompts": [
+    {"id": "br_priority", "text": "Write a before-insert/update Business Rule on x_acme_widget_order that sets u_acme_priority to 1 when u_acme_cost_center starts with 'CC-44', and to 3 otherwise. Explain why it should be a before rule."},
+    {"id": "si_ajax", "text": "Write a client-callable Script Include in scope x_acme_widget named WidgetOrderAjax with a method getOpenOrderCount(sysparm_customer) that returns the number of open x_acme_widget_order records for that customer, and the matching onLoad Client Script that calls it with GlideAjax and shows the count as an info message."},
+    {"id": "client_onchange", "text": "Write an onChange Client Script for field u_acme_cost_center on x_acme_widget_order that makes u_acme_priority mandatory and visible only when the cost center is not empty. Should this be a UI Policy instead? Answer briefly."},
+    {"id": "scripted_rest", "text": "Write a Scripted REST API resource (GET /orders/{number}) in scope x_acme_widget that returns one x_acme_widget_order as JSON with number, state and u_acme_priority, returns 404 when not found, and respects ACLs."},
+    {"id": "acl_script", "text": "Write an ACL script for read access on x_acme_widget_order that allows the record's opened_by user or members of the group stored in system property x_acme_widget.order_readers_group. Use GlideRecordSecure where relevant."},
+    {"id": "aggregate", "text": "Write a background or fix script that counts x_acme_widget_order records per u_acme_cost_center for orders created in the last 30 days, using GlideAggregate, and logs the result with gs.info. Do not use GlideRecord in a loop."},
+    {"id": "debug", "text": "This Business Rule runs on every update of x_acme_widget_order and calls current.update() at the end, and the instance logs show recursion warnings. Explain the cause and give a corrected version.\n\n(function executeRule(current, previous) {\n  current.u_acme_priority = 2;\n  current.update();\n})(current, previous);"},
+    {"id": "flow_action", "text": "Write the script step for a Flow Designer custom action in scope x_acme_widget that takes inputs order_sys_id and new_priority, updates x_acme_widget_order, and returns an output 'updated' (true/false). Show how inputs and outputs are read and written."}
+  ]
+}

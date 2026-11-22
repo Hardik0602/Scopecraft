@@ -1,0 +1,53 @@
+{
+  "_comment": "S9 providers. Key values never go here: keyEnv is the NAME of the environment variable to read, set only in your own terminal. Model lists come from each provider's public /models list on 2026-11-22 plus the old shortlist IDs from the guide (to show whether they still exist).",
+  "nvidia": {
+    "baseUrl": "https://integrate.api.nvidia.com/v1",
+    "keyEnv": "NVIDIA_API_KEY",
+    "rpm": 30,
+    "extraBody": {},
+    "probeModels": [
+      "nvidia/nemotron-3-super-120b-a12b",
+      "moonshotai/kimi-k3",
+      "z-ai/glm-5.3",
+      "nvidia/nemotron-3-ultra-550b-a55b",
+      "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "moonshotai/kimi-k3.1-pro",
+      "z-ai/glm-5.3-flash",
+      "mistralai/mistral-large-4-1t-a52b",
+      "google/gemma-4-31b-it",
+      "minimaxai/minimax-m3.1-flash",
+      "nvidia/nemotron-3.5-lightning-30b-a3b"
+    ]
+  },
+  "openrouter": {
+    "baseUrl": "https://openrouter.ai/api/v1",
+    "keyEnv": "OPENROUTER_API_KEY",
+    "rpm": 18,
+    "dailyFreeLimit": 50,
+    "extraBody": {
+      "provider": {
+        "data_collection": "deny"
+      }
+    },
+    "probeModels": [
+      "nvidia/nemotron-3-ultra-550b-a55b:free",
+      "google/gemma-4-31b-it:free",
+      "nvidia/nemotron-3.5-super-vl:free",
+      "recursive/flint-v1.0:free",
+      "baidu/ernie-5.5-flash-preview:free"
+    ]
+  },
+  "groq": {
+    "_comment": "Free plan (console.groq.com/docs/rate-limits, 2026-11-22): 30 RPM, 1,000 RPD, 8,000 TPM, 200,000 TPD for gpt-oss-120b. rpm is set low so ~2K-token requests stay under 8K tokens a minute; 429s are retried with Retry-After.",
+    "baseUrl": "https://api.groq.com/openai/v1",
+    "keyEnv": "GROQ_API_KEY",
+    "rpm": 4,
+    "dailyFreeLimit": 1000,
+    "extraBody": {},
+    "probeModels": [
+      "openai/gpt-oss-120b",
+      "openai/gpt-oss-20b",
+      "qwen/qwen3.8-27b"
+    ]
+  }
+}

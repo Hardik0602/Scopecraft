@@ -1,6 +1,6 @@
-# Execution Plan: Building ServiceNow Assist with Claude Code
+# Execution Plan: Building Scopecraft with Claude Code
 
-Claude Code is used only to build the project. The finished tool runs on OpenChamber/OpenCode, LM Studio and a cloud API key (NVIDIA NIM for now). Read `docs/DEVELOPMENT_GUIDE.md` for the specification of each part; this file says in what order to do the work and how to run each session.
+Claude Code is used only to build the project. The finished tool runs on OpenChamber/OpenCode, LM Studio and a cloud API key (Groq for now, D5). Read `docs/DEVELOPMENT_GUIDE.md` for the specification of each part; this file says in what order to do the work and how to run each session.
 
 Nothing here gives time estimates. Size labels (S, M, L) are rough relative effort only.
 
@@ -11,18 +11,18 @@ Nothing here gives time estimates. Size labels (S, M, L) are rough relative effo
 **On your Mac**
 - Claude Code installed and signed in. Run it on the Mac, not a cloud sandbox: the spikes need your LM Studio, OpenCode, OpenChamber and network.
 - Python 3.11 or newer, git, and `make`.
-- LM Studio with one 7B to 14B 4-bit MLX model downloaded.
+- LM Studio with a local MLX model downloaded (M0 chose Gemma 4 26B A4B, about 15 GB; fallback Qwen2.5 Coder 14B, about 8 GB).
 - OpenCode and OpenChamber installed.
 - Obsidian installed.
-- An NVIDIA API key from build.nvidia.com. **Do not export it in your shell profile** (`~/.zshrc`, `~/.zprofile`): Claude Code inherits your shell environment, and permission rules cannot block every command that could read a variable. Keep the key in the macOS Keychain and load it only in the terminal where you run the real calls or the proxy, for example:
+- A Groq API key from console.groq.com/keys (D5). **Do not export it in your shell profile** (`~/.zshrc`, `~/.zprofile`): Claude Code inherits your shell environment, and permission rules cannot block every command that could read a variable. Keep the key in the macOS Keychain and load it only in the terminal where you run the real calls or the proxy, for example:
   ```
-  security add-generic-password -s nvidia-nim -a "$USER" -w   # once; prompts for the key
-  export NVIDIA_API_KEY="$(security find-generic-password -s nvidia-nim -w)"   # only in the proxy/spike terminal
+  security add-generic-password -s groq -a "$USER" -w   # once; prompts for the key
+  export GROQ_API_KEY="$(security find-generic-password -s groq -w)"   # only in the proxy/spike terminal
   ```
 
 **Decide now (you can change later)**
 - Your ServiceNow release (for `instance.release`; currently `brazil`), and check that the docs repo has that branch: `git ls-remote --heads https://github.com/ServiceNow/ServiceNowDocs.git`. If the branch has another name, map it with `docs.branchMap`.
-- A project name. "ServiceNow Assist" is close to ServiceNow's own "Now Assist" product; pick a distinct name before you share it. Renaming later touches the CLI name, so decide before M1 if you can (Q5 in `docs/decisions.md`).
+- ~~A project name.~~ Chosen in M0: Scopecraft, CLI `scopecraft` (D7). The working title "ServiceNow Assist" was close to ServiceNow's own "Now Assist" product. Renaming later touches the CLI name, so decide before M1 if you can (Q5 in `docs/decisions.md`).
 
 ## 2. Create the repo (once)
 
@@ -103,8 +103,8 @@ Some items need your hands; Claude Code can write throwaway scripts for the rest
 
 | Milestone | Size | Outcome |
 |---|---|---|
-| M1 Skeleton and config | M | Repo layout, tooling, `make check`, global and project config models and validation, basic `snassist doctor` |
-| M2 Vault sync | L | `snassist vault sync` builds the Obsidian vault for your release from the config; exclude patterns, `custom/` untouched |
+| M1 Skeleton and config | M | Repo layout, tooling, `make check`, global and project config models and validation, basic `scopecraft doctor` |
+| M2 Vault sync | L | `scopecraft vault sync` builds the Obsidian vault for your release from the config; exclude patterns, `custom/` untouched |
 | M3 Retrieval | M | Search index including `custom/` notes, `vault search`, `vault reindex`, the `search_vault` MCP tool |
 | M4 Proxy, local only | M | OpenCode runs a normal coding session through the proxy against LM Studio, with streaming and tool calls; requests are matched to their project |
 
@@ -115,7 +115,7 @@ Some items need your hands; Claude Code can write throwaway scripts for the rest
 | Milestone | Size | Outcome |
 |---|---|---|
 | M5 Redaction engine | L | Detection, placeholders, restore (including streaming), second-pass secret scan, fail-closed, `redact-preview` |
-| M6 Routing, cloud fallback and approval | L | Routing rules (on the latest user message only), NVIDIA client with rate limiting and retry, approval in terminal and web modes, project opt-out |
+| M6 Routing, cloud fallback and approval | L | Routing rules (on the latest user message only), cloud client (Groq) with rate and token limits and retry, approval in terminal and web modes, project opt-out |
 
 **Gate to leave Phase 2 (nothing confidential before this):** the seeded-leak test shows zero leaks; every error path blocks; `allowCloud: false` and an unidentified project provably make no outbound call; with approval on, nothing is sent before approval; a real session survives an approval pause or the documented retry works. You have reviewed this code yourself and had a `/security-review` pass.
 
@@ -123,7 +123,7 @@ Some items need your hands; Claude Code can write throwaway scripts for the rest
 
 | Milestone | Size | Outcome |
 |---|---|---|
-| M7 State and mind map | M | `snassist init`, `snassist state add`, append-only log, Obsidian Canvas mind map in the vault |
+| M7 State and mind map | M | `scopecraft init`, `scopecraft state add`, append-only log, Obsidian Canvas mind map in the vault |
 | M8 Integration and docs | M | `docs/setup.md`, README with honest limits, templates and overview in sync with the real commands |
 
 **Gate:** a fresh machine, following `docs/setup.md` only, reaches a working session.
@@ -132,7 +132,7 @@ Some items need your hands; Claude Code can write throwaway scripts for the rest
 
 Threat review against the security checklist in the guide, dependency audit, log review for leaks, error-message review, performance pass on the Mac.
 
-**Gate for real client work:** M5, M6 and M9 pass, and you have read NVIDIA's current terms and accept them for that client. Otherwise set `allowCloud: false` for that project.
+**Gate for real client work:** M5, M6 and M9 pass, and you have read the cloud provider's current terms (Groq, A11) and the client's contract allows sending redacted code to it. Otherwise set `allowCloud: false` for that project.
 
 ## 5. Prompts to start each session
 
@@ -157,21 +157,21 @@ The skills replace these prompts. Use the prompts only if a skill does not load.
 
 ## 7. After the build: daily use and maintenance
 
-- **Start:** LM Studio server, then load the key and run `snassist proxy start` in its own terminal, then open the project in OpenChamber.
-- **New project:** `snassist init` in the project folder and answer its questions (they are saved in `.snassist/project.json`); it copies `AGENTS.md` and prints the OpenCode provider entry for the project.
-- **Change a project setting:** rerun `snassist init` or edit `.snassist/project.json`.
-- **Change release:** edit `instance.release` in `~/.snassist/config.yaml`, then `snassist vault sync`.
-- **Add your own knowledge:** put notes in `<vault>/custom/`, then `snassist vault reindex`.
-- **Leave out parts of the official docs:** set `docs.exclude`, then `snassist vault sync`.
-- **Monthly:** `snassist vault sync`; `snassist doctor` warns when the vault is old.
+- **Start:** LM Studio server, then load the key and run `scopecraft proxy start` in its own terminal, then open the project in OpenChamber.
+- **New project:** `scopecraft init` in the project folder and answer its questions (they are saved in `.scopecraft/project.json`); it copies `AGENTS.md` and prints the OpenCode provider entry for the project.
+- **Change a project setting:** rerun `scopecraft init` or edit `.scopecraft/project.json`.
+- **Change release:** edit `instance.release` in `~/.scopecraft/config.yaml`, then `scopecraft vault sync`.
+- **Add your own knowledge:** put notes in `<vault>/custom/`, then `scopecraft vault reindex`.
+- **Leave out parts of the official docs:** set `docs.exclude`, then `scopecraft vault sync`.
+- **Monthly:** `scopecraft vault sync`; `scopecraft doctor` warns when the vault is old.
 - **Cloud model changes:** edit `cloud.model` and `fallbackModels` in the config after a direct test call works.
 
 ## 8. Known open items
 
-- Whether the docs repo has a `brazil` branch.
-- Final project name.
-- Whether `nemotron-3-super-120b-a12b` is good enough on ServiceNow work and tool calls.
-- Why the other NVIDIA models do not work for you (the HTTP status tells you: 403 needs "Try API" on the model page, 404 means a wrong or removed ID).
-- NVIDIA's terms and prompt data handling for the free endpoints.
+- ~~Whether the docs repo has a `brazil` branch.~~ Yes (M0, D2).
+- ~~Final project name.~~ Scopecraft (D7).
+- ~~Whether `nemotron-3-super-120b-a12b` is good enough, and why the other NVIDIA models fail.~~ They were retired (HTTP 410); Groq `openai/gpt-oss-120b` tested best (M0, A10, D5).
+- ~~NVIDIA's terms and prompt data handling for the free endpoints.~~ Not acceptable for client work (A11); provider switched to Groq (D5).
+- How the proxy handles Groq's free-plan token limits for large requests (Q8, M6).
 - Whether OpenCode tolerates the approval pause, and whether it can be fully routed through the proxy.
-- Whether OpenCode's base prompt fits the local context (A13), and how the proxy identifies each project (A14).
+- ~~Whether OpenCode's base prompt fits the local context (A13), and how the proxy identifies each project (A14).~~ Answered in M0: fits only when trimmed, context raised to 16384 (D3); project id in the provider URL works (A14).

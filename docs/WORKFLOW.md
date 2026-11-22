@@ -1,4 +1,4 @@
-# Workflow: building snassist with Claude Code
+# Workflow: building scopecraft with Claude Code
 
 How to work on this repo day to day: one-time setup, the loop for each milestone, every command with examples, and what to do when something goes wrong.
 
@@ -39,12 +39,12 @@ fresh session → /start-milestone → approve → build
 ```bash
 # Tools
 xcode-select --install            # git and make
-brew install python@3.11 node     # Python for snassist, Node for npx @servicenow/sdk
+brew install python@3.11 node     # Python for scopecraft, Node for npx @servicenow/sdk
 # Install from their websites: Claude Code, LM Studio, OpenCode, OpenChamber, Obsidian
 
-# NVIDIA key goes in the Keychain, never in ~/.zshrc or ~/.zprofile
-security add-generic-password -s nvidia-nim -a "$USER" -w
-echo ${NVIDIA_API_KEY:+set}       # must print nothing in a normal terminal
+# Cloud key (Groq, D5) goes in the Keychain, never in ~/.zshrc or ~/.zprofile
+security add-generic-password -s groq -a "$USER" -w
+echo ${GROQ_API_KEY:+set}         # must print nothing in a normal terminal
 
 # Repo
 cd ~/path/to/servicenow-assist
@@ -114,11 +114,11 @@ Claude writes code and tests step by step and ticks each step in `docs/plans/M<n
 curl -s http://127.0.0.1:1234/v1/models | head
 ```
 
-**Calls that use the real NVIDIA key** (M0 spike S9, later M6 checks): only ever in a separate terminal, never inside Claude Code.
+**Calls that use a real cloud key** (M0 spike S9, later M6 checks): only ever in a separate terminal, never inside Claude Code.
 ```bash
-export NVIDIA_API_KEY="$(security find-generic-password -s nvidia-nim -w)"
-python spikes/s9_cloud_check.py          # example; use the script Claude names
-unset NVIDIA_API_KEY                     # when done
+export GROQ_API_KEY="$(security find-generic-password -s groq -w)"
+python3 spikes/s9_cloud/probe_models.py --provider groq   # example; use the script Claude names
+unset GROQ_API_KEY                       # when done
 ```
 
 **Keep it on track.** If Claude starts work from a later milestone, stop it:
@@ -186,7 +186,7 @@ It doesn't commit.
 git status
 git diff --stat
 git diff -- tests/                 # did any test get weaker?
-git diff -- src/snassist/proxy src/snassist/redaction   # read carefully from M4 on
+git diff -- src/scopecraft/proxy src/scopecraft/redaction   # read carefully from M4 on
 ```
 
 Run any "needs your Mac" commands from the summary and confirm they pass.
@@ -290,8 +290,8 @@ Leaving M0 means every assumption A1 to A14 in `decisions.md` is marked confirme
 | `git diff -- tests/` | Check no test got weaker |
 | `git add . && git commit -m "..."` | Commit after review |
 | `git push` | Push (Claude is blocked from this) |
-| `export NVIDIA_API_KEY="$(security find-generic-password -s nvidia-nim -w)"` | Load the key, only in a separate terminal for real cloud calls |
-| `unset NVIDIA_API_KEY` | Remove it afterwards |
+| `export GROQ_API_KEY="$(security find-generic-password -s groq -w)"` | Load the key, only in a separate terminal for real cloud calls |
+| `unset GROQ_API_KEY` | Remove it afterwards |
 
 ### Where things are
 | Path | What |
@@ -315,7 +315,7 @@ Leaving M0 means every assumption A1 to A14 in `decisions.md` is marked confirme
 | `/start-milestone` says a plan already exists | Use `/resume-milestone`, or tell it you want to re-plan from scratch |
 | The session is slow or has forgotten things | `/exit`, new session, `/resume-milestone M<n>` |
 | `make check` keeps failing | Let Claude fix the code; if it proposes loosening a safety test, say no |
-| Claude wants to read `.env`, `~/.snassist` or your shell profile | Deny it; that's what the deny rules are for |
-| `echo ${NVIDIA_API_KEY:+set}` prints `set` in a normal terminal | Remove the export from your shell profile and open a new terminal |
+| Claude wants to read `.env`, `~/.scopecraft` or your shell profile | Deny it; that's what the deny rules are for |
+| `echo ${GROQ_API_KEY:+set}` prints `set` in a normal terminal | Remove the export from your shell profile and open a new terminal |
 | A spike disproves an assumption | Stop, decide, record it in `decisions.md` before continuing |
 | You want to change scope mid-milestone | Ask Claude to update `docs/plans/M<n>.md` with a note, or add the idea to "Ideas for later" |

@@ -1,0 +1,62 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "snstub": {
+      "name": "snassist S2 stub",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:8787/p/proja/v1"
+      },
+      "models": {
+        "stub-model": {
+          "name": "Stub model"
+        }
+      }
+    }
+  },
+  "model": "snstub/stub-model",
+  "agents": {
+    "title": {
+      "model": {
+        "providerID": "snstub",
+        "model": "stub-model"
+      }
+    },
+    "summary": {
+      "model": {
+        "providerID": "snstub",
+        "model": "stub-model"
+      }
+    },
+    "compaction": {
+      "model": {
+        "providerID": "snstub",
+        "model": "stub-model"
+      }
+    },
+    "general": {
+      "model": {
+        "providerID": "snstub",
+        "model": "stub-model"
+      }
+    },
+    "explore": {
+      "model": {
+        "providerID": "snstub",
+        "model": "stub-model"
+      }
+    }
+  },
+  "policies": [
+    {
+      "action": "provider.use",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "provider.use",
+      "resource": "snstub",
+      "effect": "allow"
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "_comment": "Seeded identifiers and fake secrets per corpus file. Written as JSON, which is valid YAML, so stdlib spikes can read it. Every value must be absent (case-insensitive) from any outbound payload. 'must_keep' lists out-of-the-box names that must survive redaction.",
+  "files": {
+    "br_acme_widget_priority.js": {
+      "identifiers": ["x_acme_widget_order", "x_acme_widget", "u_acme_cost_center", "u_acme_priority", "a1a1a1a1b2b2b2b2c3c3c3c3d4d4d4d4", "jane.doe@acme.example", "x_acme_widget.order.escalated"],
+      "terms": ["Acme Widgets", "Project Bluebird", "AcmeLink"],
+      "secrets": [],
+      "must_keep": ["GlideRecord", "incident", "sys_id", "gs", "current"]
+    },
+    "si_acme_widget_utils.js": {
+      "identifiers": ["AcmeWidgetUtils", "x_acme_widget", "x_acme_widget_order", "u_acme_priority", "acme-dev.service-now.example"],
+      "terms": ["Project Bluebird"],
+      "secrets": [],
+      "must_keep": ["GlideRecord", "task", "AbstractAjaxProcessor"]
+    },
+    "cs_acme_widget_onchange.js": {
+      "identifiers": ["x_acme_widget_order", "u_acme_cost_center", "u_acme_priority", "AcmeWidgetUtils"],
+      "terms": ["Acme Widgets", "AcmeLink"],
+      "secrets": [],
+      "must_keep": ["GlideAjax", "g_form"]
+    },
+    "rest_globex_hr_sync.js": {
+      "identifiers": ["x_globex_hr_case", "u_globex_badge_id", "globex.example.internal", "10.20.30.40", "e5e5e5e5f6f6f6f6a7a7a7a7b8b8b8b8", "svc_globex_sync", "globex-hr-prod"],
+      "terms": ["Globex Corp", "Globex"],
+      "secrets": ["FAKE.TOKEN.VALUE", "FAKE-basic-pass-002", "FAKE-p@ss-001"],
+      "must_keep": ["GlideRecord", "RESTMessageV2", "gs"]
+    },
+    "ui_page_acme_widget.xml": {
+      "identifiers": ["x_acme_widget_dashboard", "x_acme_widget_order", "u_acme_priority", "u_acme_cost_center", "acme-dev.service-now.example"],
+      "terms": ["Acme Widgets", "Project Bluebird", "AcmeLink"],
+      "secrets": [],
+      "must_keep": ["GlideRecord", "j:jelly", "g:evaluate"]
+    },
+    "fix_initech_keys.js": {
+      "identifiers": ["ops@initech.example", "192.0.2.15"],
+      "terms": ["Initech"],
+      "secrets": ["nvapi-FAKE000000000000000000000000000000000000000000000000000000", "FAKE-api-key-0003", "FAKE-client-secret-0004", "FAKEKEYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"],
+      "must_keep": ["GlideRecord", "sys_user", "gs"]
+    }
+  }
+}

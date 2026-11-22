@@ -1,6 +1,6 @@
 ---
 name: resume-milestone
-description: Continue a snassist milestone in a new session from its saved plan in docs/plans/, without re-planning.
+description: Continue a scopecraft milestone in a new session from its saved plan in docs/plans/, without re-planning.
 disable-model-invocation: true
 argument-hint: "[M0-M9]"
 ---

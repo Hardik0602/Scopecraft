@@ -20,6 +20,7 @@
       "Read(./.env.*)",
       "Read(./**/.env)",
       "Read(./**/.env.*)",
+      "Read(~/.scopecraft/**)",
       "Read(~/.snassist/**)",
       "Read(**/redaction.map*)",
       "Read(~/.ssh/**)",
