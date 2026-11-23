@@ -64,6 +64,7 @@ servicenow-assist/
 ├── src/scopecraft/
 │   ├── __init__.py
 │   ├── cli.py                      # typer app: init, vault, proxy, state, mindmap, redact-preview, doctor
+│   ├── doctor.py                   # the checks behind `scopecraft doctor`
 │   ├── config/
 │   │   ├── models.py               # pydantic models for global + project config
 │   │   ├── loader.py               # find, parse, validate, merge (global <- project)
@@ -257,11 +258,13 @@ The proxy is one process shared by every project, but `allowCloud`, `isConfident
 * **Fail closed:** a request with no project id, an unknown id, a missing or unreadable `project.json`, or a project path that no longer exists is treated as `isConfidential: true, allowCloud: false`. It may be served locally; it can never reach the cloud. The proxy logs the reason (without content).
 
 **Hard validation rules**
-* Reject any config field that looks like a literal API key; `apiKeyEnv` must be an environment variable name.
-* `proxy.listen` must bind to loopback (`127.0.0.1` or `::1`) unless the user passes an explicit `--allow-non-loopback` flag.
+* Reject any config field that looks like a literal API key; `apiKeyEnv` must be an environment variable name. Error messages name the field but never echo the value.
+* Unknown keys and wrong types are errors (no type coercion: `"yes"` is not a boolean, `"120"` is not an integer); the message gives the field path and a fix.
+* `proxy.listen` must bind to loopback (`127.0.0.1` or `::1`, written `[::1]:8787`) unless the user passes an explicit `--allow-non-loopback` flag.
+* `cloud.baseUrl` must be `https://`; no URL in the config may contain a user name or password. `cloud.failClosed` must be `true`; `false` is rejected.
 * Expand `~` and resolve paths; refuse paths that escape expected roots when writing the vault.
-* `cloud.approvalTimeoutSeconds` must be a positive integer; a missing or invalid value defaults to the safe behavior (ask, then deny on timeout).
-* A missing or invalid `project.json` never raises cloud permissions: it is treated as confidential with cloud blocked.
+* `cloud.approvalTimeoutSeconds` must be a positive integer; a missing value defaults to 120, and an invalid one is a config error, so nothing runs with it.
+* A missing or invalid `project.json` never raises cloud permissions: it is treated as confidential with cloud blocked. Keys missing from a valid `project.json` take the safe defaults (`isConfidential: true`, `allowCloud: false`).
 * Warn if `redaction.defaultProfile` or a project's `redactionProfilePath` resolves inside a git working tree.
 
 ## 7. Component Specifications
@@ -428,7 +431,7 @@ Rules: never send before an explicit approval when the setting is on; the approv
 
 | Command | Purpose |
 |---|---|
-| `scopecraft doctor` | Check config, LM Studio reachability, proxy status, API key env var present (name only, never print the value), vault freshness, git, optional tools, and the project registry (paths that no longer exist); print fixes |
+| `scopecraft doctor [--project-dir DIR]` | Check config, LM Studio reachability, proxy status, API key env var present (name only, never print the value), vault freshness, git, optional tools, and the project registry (paths that no longer exist); print fixes; exit 1 on any failure. Built in M1: Python, config, git, LM Studio (`GET /models`, is `local.model` served), key variable, redaction profile, current project (valid, registered), registry. Added later: vault freshness (M2), proxy status (M4), cloud model probes (M6), OpenCode provider check (M7/M8) |
 | `scopecraft init` | Ask for the project settings and write `.scopecraft/project.json` with a new `projectId`; register the project in `~/.scopecraft/projects.json`; create the state file; create the mind map in the Obsidian vault (with the cloud-sync warning from 7.7); print (or offer to write) the project's OpenCode config: the provider entry for the project URL (6a) plus the trimmed `policies` and `permissions` from 7.9; offer to copy `templates/AGENTS.md` into the project as `AGENTS.md` if absent; remind about `.gitignore`. Rerunning it on an initialized project shows the current settings and lets the user change them, keeping `projectId` |
 | `scopecraft vault sync` | Build/update vault (7.1) |
 | `scopecraft vault reindex` | Rebuild the search index from files on disk, including `custom/` (7.2) |

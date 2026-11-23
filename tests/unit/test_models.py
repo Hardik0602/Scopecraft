@@ -1,0 +1,310 @@
+"""Tests for the config models: defaults, validation and example parity."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from pydantic import ValidationError
+
+from scopecraft.config.models import (
+    ALLOW_NON_LOOPBACK,
+    GlobalConfig,
+    ProjectConfig,
+    find_literal_secrets,
+    split_listen,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+FAKE_GROQ_KEY = "gsk_FAKE00000000000000000000000000000000000000000000000000"
+
+
+def _global(data: dict[str, Any], **context: Any) -> GlobalConfig:
+    return GlobalConfig.model_validate(data, context=context or None)
+
+
+def _error_locs(exc: pytest.ExceptionInfo[ValidationError]) -> list[str]:
+    return [".".join(str(p) for p in err["loc"]) for err in exc.value.errors()]
+
+
+# --- example config parity -------------------------------------------------
+
+
+def test_example_config_validates_and_matches_defaults() -> None:
+    raw = yaml.safe_load((REPO_ROOT / "config.example.yaml").read_text())
+    example = GlobalConfig.model_validate(raw)
+    assert example == GlobalConfig()
+
+
+def test_example_config_lists_every_key() -> None:
+    raw = yaml.safe_load((REPO_ROOT / "config.example.yaml").read_text())
+    defaults = GlobalConfig().model_dump(by_alias=True)
+    assert set(raw) == set(defaults)
+    for section, values in defaults.items():
+        assert set(raw[section]) == set(values), section
+
+
+# --- global config validation ----------------------------------------------
+
+
+def test_empty_mapping_gives_defaults() -> None:
+    assert _global({}) == GlobalConfig()
+
+
+def test_unknown_key_is_rejected() -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"cloud": {"aproveMode": "web"}})
+    assert "cloud.aproveMode" in _error_locs(exc)
+
+
+def test_wrong_type_is_rejected_not_coerced() -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"cloud": {"enabled": "yes"}})
+    assert "cloud.enabled" in _error_locs(exc)
+    with pytest.raises(ValidationError) as exc:
+        _global({"local": {"maxContextTokens": "16384"}})
+    assert "local.maxContextTokens" in _error_locs(exc)
+
+
+@pytest.mark.parametrize("value", [0, -5, True, "120", 1.5])
+def test_approval_timeout_must_be_positive_int(value: Any) -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"cloud": {"approvalTimeoutSeconds": value}})
+    assert "cloud.approvalTimeoutSeconds" in _error_locs(exc)
+
+
+def test_approval_timeout_missing_defaults_to_120() -> None:
+    assert _global({"cloud": {"enabled": True}}).cloud.approval_timeout_seconds == 120
+
+
+def test_fail_closed_cannot_be_disabled() -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"cloud": {"failClosed": False}})
+    assert "cloud.failClosed" in _error_locs(exc)
+
+
+def test_approval_mode_and_triggers_are_enums() -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"cloud": {"approvalMode": "email"}})
+    assert "cloud.approvalMode" in _error_locs(exc)
+    with pytest.raises(ValidationError) as exc:
+        _global({"cloud": {"triggers": ["user_request", "always"]}})
+    assert any(loc.startswith("cloud.triggers") for loc in _error_locs(exc))
+    with pytest.raises(ValidationError):
+        _global({"cloud": {"triggers": ["user_request", "user_request"]}})
+
+
+def test_bad_regex_pattern_is_rejected() -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"cloud": {"complexArchitecturePatterns": ["ok", "(unclosed"]}})
+    assert "cloud.complexArchitecturePatterns" in _error_locs(exc)
+    assert "[1]" in str(exc.value)
+
+
+@pytest.mark.parametrize("name", ["GROQ_API_KEY", "MY_KEY_2", "_x"])
+def test_api_key_env_accepts_variable_names(name: str) -> None:
+    assert _global({"cloud": {"apiKeyEnv": name}}).cloud.api_key_env == name
+
+
+@pytest.mark.parametrize("value", ["", "GROQ API KEY", "1KEY", "$GROQ_API_KEY", "a" * 65])
+def test_api_key_env_rejects_non_names(value: str) -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"cloud": {"apiKeyEnv": value}})
+    assert "cloud.apiKeyEnv" in _error_locs(exc)
+
+
+def test_literal_key_in_api_key_env_is_rejected() -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"cloud": {"apiKeyEnv": FAKE_GROQ_KEY}})
+    assert "literal secret" in str(exc.value)
+    assert FAKE_GROQ_KEY not in str(exc.value)
+
+
+def test_literal_key_anywhere_is_rejected() -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"instance": {"edition": FAKE_GROQ_KEY}})
+    assert "instance.edition" in str(exc.value)
+
+
+def test_cloud_url_must_be_https_without_credentials() -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"cloud": {"baseUrl": "http://api.groq.example/v1"}})
+    assert "cloud.baseUrl" in _error_locs(exc)
+    with pytest.raises(ValidationError):
+        _global({"cloud": {"baseUrl": "https://user:pw@api.groq.example/v1"}})
+
+
+def test_local_endpoint_may_be_http() -> None:
+    cfg = _global({"local": {"endpoint": "http://127.0.0.1:9999/v1"}})
+    assert cfg.local.endpoint == "http://127.0.0.1:9999/v1"
+    with pytest.raises(ValidationError):
+        _global({"local": {"endpoint": "127.0.0.1:1234"}})
+
+
+@pytest.mark.parametrize("listen", ["127.0.0.1:8787", "127.0.0.2:1", "[::1]:8787"])
+def test_listen_loopback_ok(listen: str) -> None:
+    assert _global({"proxy": {"listen": listen}}).proxy.listen == listen
+
+
+@pytest.mark.parametrize("listen", ["0.0.0.0:8787", "192.168.1.5:8787", "[::]:8787"])
+def test_listen_non_loopback_rejected_unless_allowed(listen: str) -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"proxy": {"listen": listen}})
+    assert "--allow-non-loopback" in str(exc.value)
+    allowed = _global({"proxy": {"listen": listen}}, **{ALLOW_NON_LOOPBACK: True})
+    assert allowed.proxy.listen == listen
+
+
+@pytest.mark.parametrize("listen", ["localhost:8787", "127.0.0.1", "127.0.0.1:0", "::1:8787"])
+def test_listen_malformed(listen: str) -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"proxy": {"listen": listen}})
+    assert "proxy.listen" in _error_locs(exc)
+
+
+def test_split_listen() -> None:
+    assert split_listen("[::1]:8787") == ("::1", 8787)
+    assert split_listen("127.0.0.1:80") == ("127.0.0.1", 80)
+
+
+def test_local_token_may_hold_random_token_but_not_cloud_key() -> None:
+    token = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z"
+    assert _global({"proxy": {"localToken": token}}).proxy.local_token == token
+    with pytest.raises(ValidationError):
+        _global({"proxy": {"localToken": FAKE_GROQ_KEY}})
+
+
+@pytest.mark.parametrize("release", ["Brazil", "../etc", "", "a/b"])
+def test_release_must_be_safe_name(release: str) -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"instance": {"release": release}})
+    assert "instance.release" in _error_locs(exc)
+
+
+@pytest.mark.parametrize("custom", ["", "a/b", "..", "projects", ".obsidian"])
+def test_custom_dir_rules(custom: str) -> None:
+    with pytest.raises(ValidationError):
+        _global({"docs": {"customDir": custom}})
+
+
+def test_custom_dir_must_differ_from_release() -> None:
+    with pytest.raises(ValidationError):
+        _global({"docs": {"customDir": "brazil"}})
+
+
+@pytest.mark.parametrize("pattern", ["/abs/**", "markdown/../x", " "])
+def test_exclude_patterns_must_be_relative(pattern: str) -> None:
+    with pytest.raises(ValidationError):
+        _global({"docs": {"exclude": [pattern]}})
+
+
+def test_branch_map_validated() -> None:
+    assert _global({"docs": {"branchMap": {"zurich": "zurich-v2"}}}).docs.branch_map == {
+        "zurich": "zurich-v2"
+    }
+    with pytest.raises(ValidationError):
+        _global({"docs": {"branchMap": {"zurich": "a b"}}})
+
+
+def test_fallback_models_rules() -> None:
+    with pytest.raises(ValidationError):
+        _global({"cloud": {"fallbackModels": ["openai/gpt-oss-120b"]}})
+    with pytest.raises(ValidationError):
+        _global({"cloud": {"fallbackModels": ["a", "a"]}})
+
+
+def test_alias_must_not_hold_urls() -> None:
+    with pytest.raises(ValidationError):
+        _global({"instance": {"alias": "https://acme-dev.service-now.example"}})
+
+
+# --- literal secret finder ---------------------------------------------------
+
+
+def test_long_mixed_case_paths_are_not_secrets() -> None:
+    path = "/private/var/folders/3d/Xczj3bdx3rl94t4gc7vty5680000gn/T/pytest-4/vault"
+    assert find_literal_secrets({"docs": {"vaultPath": path}}) == []
+
+
+def test_generic_opaque_token_is_flagged() -> None:
+    hits = find_literal_secrets({"cloud": {"provider": "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z"}})
+    assert hits == [("cloud.provider", "opaque token")]
+
+
+def test_find_literal_secrets_reports_paths_not_values() -> None:
+    data = {
+        "a": {"b": "Bearer FAKE.TOKEN.VALUE"},
+        "c": ["fine", "nvapi-FAKE000000000000000000000000000000000000000000000000000000"],
+        "d": "-----BEGIN RSA PRIVATE KEY-----\nFAKEKEY\n-----END RSA PRIVATE KEY-----",
+        "e": "gemma-4-26b-a4b-it-qat-mlx",
+        "f": "~/.scopecraft/redaction/default.yaml",
+    }
+    hits = dict(find_literal_secrets(data))
+    assert set(hits) == {"a.b", "c[1]", "d"}
+    for kind in hits.values():
+        assert "FAKE" not in kind
+
+
+# --- project config -----------------------------------------------------------
+
+
+def _project(**overrides: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {"projectId": "acme-widget-1a2b", "projectName": "Acme Widgets"}
+    data.update(overrides)
+    return data
+
+
+def test_project_defaults_are_safe() -> None:
+    project = ProjectConfig.model_validate(_project())
+    assert project.is_confidential is True
+    assert project.allow_cloud is False
+    assert project.sn_release is None
+    assert project.redaction_profile_path is None
+
+
+def test_project_full_file_from_guide() -> None:
+    project = ProjectConfig.model_validate_json(
+        """{
+          "projectId": "acme-widget-1a2b",
+          "projectName": "Acme Widgets",
+          "isConfidential": true,
+          "allowCloud": true,
+          "snRelease": null,
+          "appScope": "x_acme_widget",
+          "targetModule": "Order handling",
+          "redactionProfilePath": null,
+          "redactionMapPath": "./.scopecraft/redaction.map.json",
+          "allowedCloudModels": [],
+          "projectStatePath": "./.scopecraft/state.json",
+          "projectMindMapPath": null,
+          "createdAt": "2026-11-23T10:00:00Z"
+        }"""
+    )
+    assert project.allow_cloud is True
+    assert project.created_at is not None
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"projectId": "AB"},
+        {"projectId": "../x"},
+        {"projectName": "a/b"},
+        {"projectName": ".hidden"},
+        {"projectName": ""},
+        {"allowCloud": "true"},
+        {"isConfidential": 0},
+        {"snRelease": "Brazil"},
+        {"unknownKey": 1},
+    ],
+)
+def test_project_invalid_values(overrides: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        ProjectConfig.model_validate(_project(**overrides))
+
+
+def test_project_id_required() -> None:
+    with pytest.raises(ValidationError):
+        ProjectConfig.model_validate({"projectName": "Acme Widgets"})

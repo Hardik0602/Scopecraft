@@ -29,7 +29,7 @@ proxy:
 cloud:
   enabled: true
   provider: groq              # any OpenAI-compatible API; Groq chosen for its terms (D5)
-  baseUrl: https://api.groq.com/openai/v1
+  baseUrl: https://api.groq.com/openai/v1   # https only; never put credentials in a URL
   model: openai/gpt-oss-120b  # best cloud model in the M0 test (D5)
   fallbackModels: []          # add models only after a direct test call succeeds
   maxRequestsPerMinute: 25    # Groq free plan allows 30 RPM; it also caps 8,000 tokens/min and 200,000/day
@@ -38,7 +38,7 @@ cloud:
   requireApproval: true       # pause and ask before any cloud send
   approvalMode: terminal      # terminal | web
   approvalTimeoutSeconds: 120 # no answer = deny
-  failClosed: true
+  failClosed: true            # must stay true; any redaction, policy or approval error blocks the cloud call
   triggers: [user_request, local_error, context_overflow, complex_architecture]
   complexArchitecturePatterns: ["architecture", "design review", "integration design"]  # matched against the latest user message only
 

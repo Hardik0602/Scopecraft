@@ -1,0 +1,385 @@
+"""Pydantic models for the global config and the per-project `project.json`.
+
+These models are the single source of truth for config keys, types and
+defaults. File keys are camelCase (as in `config.example.yaml`); Python
+attributes are snake_case.
+
+Validation is strict on purpose: a wrong type is an error, never a guess.
+For the global config that stops every command; for `project.json` the loader
+turns any error into "confidential, cloud blocked" (see `loader.py`).
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+from collections.abc import Iterator
+from datetime import datetime
+from typing import Any, Literal, get_args
+from urllib.parse import urlsplit
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
+from pydantic.alias_generators import to_camel
+
+#: Validation context key that allows `proxy.listen` on a non-loopback address.
+ALLOW_NON_LOOPBACK = "allow_non_loopback"
+
+Trigger = Literal["user_request", "local_error", "context_overflow", "complex_architecture"]
+ApprovalMode = Literal["terminal", "web"]
+ALL_TRIGGERS: tuple[Trigger, ...] = get_args(Trigger)
+
+# Release names and similar identifiers become folder names, so keep them tame.
+_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+_PROJECT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
+
+# Known API key and credential shapes. These run on every string in the config.
+_KEY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("Groq API key", re.compile(r"gsk_[A-Za-z0-9]{20,}")),
+    ("NVIDIA API key", re.compile(r"nvapi-[A-Za-z0-9_-]{20,}")),
+    ("OpenAI-style API key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}")),
+    ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}")),
+    ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}")),
+    ("bearer token", re.compile(r"\bBearer\s+\S{8,}", re.IGNORECASE)),
+    ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+)
+# A long mixed-case alphanumeric run with digits: the shape of most opaque keys.
+# '/' is left out on purpose so file paths (e.g. /private/var/.../T/x) never match.
+_GENERIC_TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-+=]{32,}$")
+
+#: Fields allowed to hold a literal token (still checked for cloud key shapes).
+_LITERAL_TOKEN_FIELDS = frozenset({"proxy.localToken"})
+
+
+def _looks_like_generic_token(value: str) -> bool:
+    return (
+        _GENERIC_TOKEN_RE.match(value) is not None
+        and any(c.isupper() for c in value)
+        and any(c.islower() for c in value)
+        and any(c.isdigit() for c in value)
+    )
+
+
+def _iter_strings(data: Any, path: str = "") -> Iterator[tuple[str, str]]:
+    """Yield (dotted path, value) for every string in nested dicts and lists."""
+    if isinstance(data, str):
+        yield path, data
+    elif isinstance(data, dict):
+        for key, value in data.items():
+            child = f"{path}.{key}" if path else str(key)
+            yield from _iter_strings(value, child)
+            if isinstance(key, str):
+                yield f"{child} (key name)", key
+    elif isinstance(data, list):
+        for index, value in enumerate(data):
+            yield from _iter_strings(value, f"{path}[{index}]")
+
+
+def find_literal_secrets(data: Any) -> list[tuple[str, str]]:
+    """Return (field path, kind) for every value that looks like a credential.
+
+    Used on raw config data before validation so errors name the exact field.
+    The value itself is never returned, so callers cannot print it by mistake.
+    """
+    hits: list[tuple[str, str]] = []
+    for path, value in _iter_strings(data):
+        for kind, pattern in _KEY_PATTERNS:
+            if pattern.search(value):
+                hits.append((path, kind))
+                break
+        else:
+            base_path = path.removesuffix(" (key name)")
+            if base_path not in _LITERAL_TOKEN_FIELDS and _looks_like_generic_token(value):
+                hits.append((path, "opaque token"))
+    return hits
+
+
+def _check_http_url(value: str, *, require_https: bool) -> str:
+    parts = urlsplit(value)
+    allowed = ("https",) if require_https else ("http", "https")
+    if parts.scheme not in allowed or not parts.hostname:
+        scheme = "https://" if require_https else "http:// or https://"
+        raise ValueError(f"must be a full URL starting with {scheme}")
+    if parts.username or parts.password:
+        raise ValueError("must not contain a user name or password; credentials never go in config")
+    return value
+
+
+def _check_name(value: str, what: str) -> str:
+    if not _NAME_RE.match(value):
+        raise ValueError(
+            f"{what} must be lowercase letters, digits, '.', '_' or '-' "
+            "and start with a letter or digit"
+        )
+    return value
+
+
+class ConfigModel(BaseModel):
+    """Base for all config sections: camelCase keys, no unknown keys, strict types."""
+
+    model_config = ConfigDict(
+        alias_generator=to_camel,
+        populate_by_name=True,
+        extra="forbid",
+        strict=True,
+        frozen=True,
+    )
+
+
+class InstanceConfig(ConfigModel):
+    release: str = "brazil"
+    edition: str = ""
+    alias: str = "dev-instance"
+
+    @field_validator("release")
+    @classmethod
+    def _release(cls, value: str) -> str:
+        return _check_name(value, "release")
+
+    @field_validator("alias")
+    @classmethod
+    def _alias(cls, value: str) -> str:
+        if "://" in value or "@" in value:
+            raise ValueError("is a label only; do not put URLs or credentials here")
+        return value
+
+
+class DocsConfig(ConfigModel):
+    repo: str = Field(default="https://github.com/ServiceNow/ServiceNowDocs.git", min_length=1)
+    branch_map: dict[str, str] = Field(default_factory=dict)
+    clone_path: str = Field(default="~/.scopecraft/docs-cache", min_length=1)
+    vault_path: str = Field(default="~/Obsidian/ServiceNowVault", min_length=1)
+    include_now_sdk_explain: bool = True
+    skip_empty_files: bool = True
+    custom_dir: str = "custom"
+    exclude: list[str] = Field(default_factory=list)
+
+    @field_validator("branch_map")
+    @classmethod
+    def _branch_map(cls, value: dict[str, str]) -> dict[str, str]:
+        for release, branch in value.items():
+            _check_name(release, f"release name {release!r}")
+            if not branch or branch != branch.strip() or ".." in branch or " " in branch:
+                raise ValueError(f"branch for {release!r} must be a plain git branch name")
+        return value
+
+    @field_validator("custom_dir")
+    @classmethod
+    def _custom_dir(cls, value: str) -> str:
+        if not value or "/" in value or "\\" in value or value in {".", ".."}:
+            raise ValueError("must be a single folder name inside the vault, e.g. 'custom'")
+        if value in {"projects", ".obsidian"}:
+            raise ValueError(f"'{value}' is reserved inside the vault; pick another folder name")
+        return value
+
+    @field_validator("exclude")
+    @classmethod
+    def _exclude(cls, value: list[str]) -> list[str]:
+        for pattern in value:
+            if not pattern.strip():
+                raise ValueError("glob patterns must not be empty")
+            if pattern.startswith("/") or ".." in pattern.split("/"):
+                raise ValueError(
+                    f"pattern {pattern!r} must be relative to the release folder "
+                    "(no leading '/' and no '..')"
+                )
+        return value
+
+
+class LocalConfig(ConfigModel):
+    endpoint: str = "http://127.0.0.1:1234/v1"
+    model: str = Field(default="gemma-4-26b-a4b-it-qat-mlx", min_length=1)
+    max_context_tokens: int = Field(default=16384, ge=1024)
+
+    @field_validator("endpoint")
+    @classmethod
+    def _endpoint(cls, value: str) -> str:
+        return _check_http_url(value, require_https=False)
+
+
+class ProxyConfig(ConfigModel):
+    listen: str = "127.0.0.1:8787"
+    local_token: str = ""
+
+    @field_validator("listen")
+    @classmethod
+    def _listen(cls, value: str, info: ValidationInfo) -> str:
+        host, port = split_listen(value)
+        context = info.context or {}
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            raise ValueError(
+                f"host {host!r} must be an IP address such as 127.0.0.1 or [::1]"
+            ) from None
+        if not address.is_loopback and not context.get(ALLOW_NON_LOOPBACK, False):
+            raise ValueError(
+                f"{host} is not a loopback address; use 127.0.0.1 or [::1] "
+                "(binding elsewhere needs the --allow-non-loopback flag)"
+            )
+        if not 1 <= port <= 65535:
+            raise ValueError("port must be between 1 and 65535")
+        return value
+
+
+def split_listen(value: str) -> tuple[str, int]:
+    """Split 'host:port' or '[v6]:port' into (host, port); raise ValueError if malformed."""
+    match = re.fullmatch(r"\[([^\]]+)\]:(\d+)|([^:\[\]]+):(\d+)", value.strip())
+    if match is None:
+        raise ValueError("must be host:port, e.g. 127.0.0.1:8787 or [::1]:8787")
+    host = match.group(1) or match.group(3)
+    port = int(match.group(2) or match.group(4))
+    return host, port
+
+
+class CloudConfig(ConfigModel):
+    enabled: bool = True
+    provider: str = Field(default="groq", min_length=1)
+    base_url: str = "https://api.groq.com/openai/v1"
+    model: str = Field(default="openai/gpt-oss-120b", min_length=1)
+    fallback_models: list[str] = Field(default_factory=list)
+    max_requests_per_minute: int = Field(default=25, ge=1)
+    api_key_env: str = "GROQ_API_KEY"
+    require_approval: bool = True
+    approval_mode: ApprovalMode = "terminal"
+    approval_timeout_seconds: int = Field(default=120, gt=0)
+    fail_closed: Literal[True] = True
+    triggers: list[Trigger] = Field(default_factory=lambda: list(ALL_TRIGGERS))
+    complex_architecture_patterns: list[str] = Field(
+        default_factory=lambda: ["architecture", "design review", "integration design"]
+    )
+
+    @field_validator("base_url")
+    @classmethod
+    def _base_url(cls, value: str) -> str:
+        return _check_http_url(value, require_https=True)
+
+    @field_validator("api_key_env")
+    @classmethod
+    def _api_key_env(cls, value: str) -> str:
+        if not _ENV_NAME_RE.match(value):
+            raise ValueError(
+                "must be the NAME of an environment variable (letters, digits, '_'), "
+                "e.g. GROQ_API_KEY; never the key itself"
+            )
+        return value
+
+    @field_validator("fallback_models")
+    @classmethod
+    def _fallback_models(cls, value: list[str]) -> list[str]:
+        if any(not name.strip() for name in value):
+            raise ValueError("model names must not be empty")
+        if len(set(value)) != len(value):
+            raise ValueError("lists the same model twice")
+        return value
+
+    @field_validator("triggers")
+    @classmethod
+    def _triggers(cls, value: list[Trigger]) -> list[Trigger]:
+        if len(set(value)) != len(value):
+            raise ValueError("lists the same trigger twice")
+        return value
+
+    @field_validator("complex_architecture_patterns")
+    @classmethod
+    def _patterns(cls, value: list[str]) -> list[str]:
+        for index, pattern in enumerate(value):
+            if not pattern.strip():
+                raise ValueError(f"pattern [{index}] is empty")
+            try:
+                re.compile(pattern, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(
+                    f"pattern [{index}] {pattern!r} is not a valid regex: {exc}"
+                ) from None
+        return value
+
+    @model_validator(mode="after")
+    def _model_not_in_fallbacks(self) -> CloudConfig:
+        if self.model in self.fallback_models:
+            raise ValueError("cloud.fallbackModels must not repeat cloud.model")
+        return self
+
+
+class RedactionConfig(ConfigModel):
+    default_profile: str = Field(default="~/.scopecraft/redaction/default.yaml", min_length=1)
+    secrets_scan: bool = True
+
+
+class MindmapConfig(ConfigModel):
+    output_dir: str = ""
+
+
+class GlobalConfig(ConfigModel):
+    """The global config file (`~/.scopecraft/config.yaml`)."""
+
+    instance: InstanceConfig = Field(default_factory=InstanceConfig)
+    docs: DocsConfig = Field(default_factory=DocsConfig)
+    local: LocalConfig = Field(default_factory=LocalConfig)
+    proxy: ProxyConfig = Field(default_factory=ProxyConfig)
+    cloud: CloudConfig = Field(default_factory=CloudConfig)
+    redaction: RedactionConfig = Field(default_factory=RedactionConfig)
+    mindmap: MindmapConfig = Field(default_factory=MindmapConfig)
+
+    @model_validator(mode="after")
+    def _cross_checks(self) -> GlobalConfig:
+        hits = find_literal_secrets(self.model_dump(by_alias=True))
+        if hits:
+            fields = ", ".join(path for path, _kind in hits)
+            raise ValueError(f"these fields look like a literal secret: {fields}")
+        if self.docs.custom_dir == self.instance.release:
+            raise ValueError("docs.customDir must differ from instance.release")
+        return self
+
+
+class ProjectConfig(ConfigModel):
+    """A project's `.scopecraft/project.json`.
+
+    Defaults are the safe values: a project that does not say otherwise is
+    confidential and may not use the cloud.
+    """
+
+    project_id: str
+    project_name: str = Field(min_length=1, max_length=100)
+    is_confidential: bool = True
+    allow_cloud: bool = False
+    sn_release: str | None = None
+    app_scope: str = ""
+    target_module: str = ""
+    redaction_profile_path: str | None = None
+    redaction_map_path: str = "./.scopecraft/redaction.map.json"
+    allowed_cloud_models: list[str] = Field(default_factory=list)
+    project_state_path: str = "./.scopecraft/state.json"
+    project_mind_map_path: str | None = None
+    created_at: datetime | None = None
+
+    @field_validator("project_id")
+    @classmethod
+    def _project_id(cls, value: str) -> str:
+        if not _PROJECT_ID_RE.match(value):
+            raise ValueError(
+                "must be 3 to 64 lowercase letters, digits or '-', starting with a letter or digit"
+            )
+        return value
+
+    @field_validator("project_name")
+    @classmethod
+    def _project_name(cls, value: str) -> str:
+        if value != value.strip() or "/" in value or "\\" in value or value.startswith("."):
+            raise ValueError(
+                "is used as a folder name: no '/', '\\', leading '.' or surrounding spaces"
+            )
+        return value
+
+    @field_validator("sn_release")
+    @classmethod
+    def _sn_release(cls, value: str | None) -> str | None:
+        return None if value is None else _check_name(value, "snRelease")

@@ -55,6 +55,9 @@ build/
 # Claude Code personal settings (the shared .claude/settings.json is committed)
 .claude/settings.local.json
 
+# Obsidian app settings, if the repo is opened as a vault
+/.obsidian/
+
 # macOS / editors
 .DS_Store
 .idea/

@@ -60,6 +60,33 @@ Probe: one synthetic request per model that should trigger a `search_vault` tool
 
 ## Decisions
 
+### D9: Config validation is strict and fail-safe (2026-11-23, M1)
+- **Decision:** config models reject unknown keys and wrong types instead of coercing them. Missing `project.json` keys default to `isConfidential: true, allowCloud: false`. `cloud.failClosed: false` is rejected. `cloud.baseUrl` must be https, and no config URL may contain credentials. An invalid `cloud.approvalTimeoutSeconds` is an error; a missing one defaults to 120.
+- **Why:** with lax parsing, `allowCloud: "yes"` or `approvalTimeoutSeconds: true` (which would become 1) would quietly change safety behaviour. A typo such as `aprovalMode` would silently fall back to a default. Strict errors give the field path and a fix instead (`tests/unit/test_models.py`, `test_loader.py`). For `project.json` an error makes the project unidentified (confidential, cloud blocked), so strictness can only block cloud, never allow it.
+- **Alternatives considered:** pydantic's default lax mode (coerces strings and ints to booleans); for an invalid timeout, silently using 120 as guide §6 first said (hides the mistake; an error is equally safe because nothing runs).
+- **Affects:** `src/scopecraft/config/models.py`, guide §6 hard validation rules, `config.example.yaml` comments for `cloud.baseUrl` and `cloud.failClosed`. No key was renamed.
+
+### D8: M1 build choices (2026-11-23, M1)
+- **Decision:**
+  - Develop on Python 3.15.2 in `.venv` with pip and `hatchling`, declaring `requires-python >=3.11`. Every dependency installed from wheels on 3.15.
+  - Dependencies use version ranges for now; exact pins and an audit come in M9.
+  - The registry is `{"version": 1, "projects": {"<id>": "<absolute path>"}}`, written atomically (temp file + rename) with mode 0600.
+  - Doctor checks live in `src/scopecraft/doctor.py`, separate from `cli.py`.
+  - The literal-secret check looks for known key shapes (`gsk_`, `nvapi-`, `sk-`, GitHub, AWS, Slack, Bearer, PEM) in every field. It also flags long mixed-case opaque tokens, except in `proxy.localToken`, which is a literal token by design (cloud key shapes are still rejected there).
+  - The local model probe (`GET /models`) times out after 3 s. If it fails, doctor warns but does not fail, because LM Studio is often off when no session is running.
+  - `/.obsidian/` is in `.gitignore`.
+- **Why:**
+  - Python and pip: 3.15.2 is the only Python on the Mac and `uv` is not installed. The user approved developing on it.
+  - Generic-token rule: the first version also matched file paths (`/private/var/folders/...`), which was caught by `test_merge.py`. `/` is now outside the token alphabet.
+- **Alternatives considered:**
+  - Installing Python 3.12 with Homebrew (not needed).
+  - Making an unreachable LM Studio a failure (doctor would fail whenever the user is not working).
+- **Affects:**
+  - `pyproject.toml`, `Makefile`, `.gitignore`.
+  - `src/scopecraft/{config,util}/`, `doctor.py`, `cli.py`.
+  - Guide §4 layout (`doctor.py`) and §7.8 doctor row (what M1 checks and what comes later).
+  - The 4 tracked `.obsidian/*` files stay in git until the user approves `git rm --cached`.
+
 ### D7: Project and CLI name is Scopecraft / `scopecraft` (2026-11-22, M0)
 - **Decision:** the project is named Scopecraft and the CLI, Python package and paths use `scopecraft` (`src/scopecraft/`, `~/.scopecraft/`, `.scopecraft/project.json`, header `X-Scopecraft-Project`, env `SCOPECRAFT_CONFIG`).
 - **Why:** user's choice for Q5. The working title "ServiceNow Assist" / `snassist` was close to ServiceNow's own "Now Assist" product; "scopecraft" refers to scoped-app development and contains no ServiceNow trademark. Decided before M1 creates the package, so no code has to be renamed.
@@ -120,4 +147,9 @@ Probe: one synthetic request per model that should trigger a `search_vault` tool
 - The throwaway FTS index was 501 MB for one release; try `optimize`, a smaller tokenizer setup, or storing only the body in FTS with metadata in a side table. (M3)
 - The proxy's cloud client must send its own `User-Agent` (for example `scopecraft/<version>`). Groq sits behind Cloudflare, which rejects Python's default `Python-urllib` agent with HTTP 403 "error code: 1010" before the key is checked (S9, 2026-11-22). A 403 with that body is a client-signature block, not a key or model-access problem, so `doctor` and the fallback logic should not treat it as "model not enabled".
 - Cloud rate limits were not measured in M0: the optional NVIDIA `--burst` run was skipped and Groq ran paced at 4 RPM with no 429. Measure Groq's real per-minute token limit with large (3K to 8K token) requests when building the limiter (M6, Q8).
-- `.obsidian/` exists at the repo root (the repo was opened as an Obsidian vault); decide whether `.gitignore` should list it so app settings are not committed. (M1)
+- ~~`.obsidian/` at the repo root: should `.gitignore` list it?~~ Done in M1 (D8): `/.obsidian/` is ignored; untracking the 4 committed files waits for the user.
+- Guide §7.4a says `scopecraft doctor` should send a tiny test request to each cloud model, but only the proxy may call a cloud model (CLAUDE.md, guide §2 rule 3). In M6, let doctor ask the running proxy to do the probe (for example through a loopback-only endpoint) rather than calling Groq itself. (M6)
+- `allowedCloudModels` in `project.json` is loaded but has no defined meaning yet. Proposed: an empty list means `cloud.model` and `fallbackModels` are all allowed, and a non-empty list limits the proxy to those. Decide when routing is built. (M6)
+- `scopecraft doctor` names `scopecraft init` in its fix hints, but `init` arrives in M7. Until then, a project can only be registered from Python (`scopecraft.config.registry.register`). (M7)
+- The registry has no file lock; two `scopecraft init` runs at the same moment could lose one entry. Add a lock if that ever matters. (M7)
+- Doctor's redaction-profile warning tells the user to copy `redaction/default.example.yaml`, which does not exist until M5. Create the template in M5 and recheck the hint (user-run doctor on 2026-11-23 showed this warning, as expected). (M5)
