@@ -70,10 +70,12 @@ servicenow-assist/
 │   │   ├── loader.py               # find, parse, validate, merge (global <- project)
 │   │   └── registry.py             # projectId -> project path (~/.scopecraft/projects.json)
 │   ├── vault/
-│   │   ├── sync.py                 # git fetch, convert, manifest, incremental update
-│   │   ├── convert.py              # markdown -> vault note with front matter
-│   │   ├── manifest.py
-│   │   └── index.py                # SQLite FTS5 build/query
+│   │   ├── sync.py                 # orchestration: lock, scan, stage, apply, remove, summary
+│   │   ├── gitops.py               # ls-remote, shallow clone per branch, fetch + reset
+│   │   ├── layout.py               # vault paths, protected folders, traversal guards, docs.exclude globs
+│   │   ├── convert.py              # markdown -> vault note with front matter, link rewrite
+│   │   ├── manifest.py             # .sync-manifest.json per release folder
+│   │   └── index.py                # SQLite FTS5 build/query (M3)
 │   ├── proxy/
 │   │   ├── app.py                  # FastAPI app: /p/<projectId>/v1/..., /v1/..., /health, /approve
 │   │   ├── router.py               # routing rules -> local | cloud
@@ -94,6 +96,7 @@ servicenow-assist/
 │   │   └── server.py               # search_vault tool for OpenCode
 │   └── util/
 │       ├── paths.py
+│       ├── fsutil.py               # atomic file writes
 │       └── logging.py              # redacting logger
 ├── tests/
 │   ├── unit/ …
@@ -195,7 +198,8 @@ docs:
   includeNowSdkExplain: true
   skipEmptyFiles: true
   customDir: custom           # your own notes: <vaultPath>/<customDir>/ ; sync never touches it, the index includes it
-  exclude: []                 # glob patterns (relative to the release folder) left out of the vault and index, e.g. ["markdown/legal/**"]
+  exclude: []                 # globs relative to the release folder, left out of the vault and index; `**` = any folders, e.g. ["better-together/**"]
+  syncWarnAfterDays: 31       # `scopecraft doctor` warns when the last `vault sync` is older than this
 local:
   endpoint: http://127.0.0.1:1234/v1      # LM Studio server
   model: gemma-4-26b-a4b-it-qat-mlx    # D4; fallback qwen2.5-coder-14b-instruct-mlx if memory is tight
@@ -261,7 +265,7 @@ The proxy is one process shared by every project, but `allowCloud`, `isConfident
 * Reject any config field that looks like a literal API key; `apiKeyEnv` must be an environment variable name. Error messages name the field but never echo the value.
 * Unknown keys and wrong types are errors (no type coercion: `"yes"` is not a boolean, `"120"` is not an integer); the message gives the field path and a fix.
 * `proxy.listen` must bind to loopback (`127.0.0.1` or `::1`, written `[::1]:8787`) unless the user passes an explicit `--allow-non-loopback` flag.
-* `cloud.baseUrl` must be `https://`; no URL in the config may contain a user name or password. `cloud.failClosed` must be `true`; `false` is rejected.
+* `cloud.baseUrl` and `docs.repo` must be `https://`; no URL in the config may contain a user name or password. `cloud.failClosed` must be `true`; `false` is rejected.
 * Expand `~` and resolve paths; refuse paths that escape expected roots when writing the vault.
 * `cloud.approvalTimeoutSeconds` must be a positive integer; a missing value defaults to 120, and an invalid one is a config error, so nothing runs with it.
 * A missing or invalid `project.json` never raises cloud permissions: it is treated as confidential with cloud blocked. Keys missing from a valid `project.json` take the safe defaults (`isConfidential: true`, `allowCloud: false`).
@@ -276,9 +280,9 @@ The proxy is one process shared by every project, but `allowCloud`, `isConfident
 **Steps**
 1. Load and validate config. Resolve branch = `docs.branchMap[release]` or the release name.
 2. List remote branches with `git ls-remote --heads <repo>`. If the branch is missing, exit with the list of available branches. (Validated in M0: `brazil` exists; see A6 in `docs/decisions.md`.)
-3. If `clonePath` has no clone: `git clone --depth 1 --single-branch --branch <branch> <repo> <clonePath>`. Otherwise `git fetch --depth 1 origin <branch>` and reset to `FETCH_HEAD`. **[VALIDATE]** repo size first; if it is very large, consider sparse checkout of `markdown/` and `llms.txt`.
-4. Walk `markdown/`. For each `.md`: skip files matching `docs.exclude`; skip and record empty or whitespace-only files; compute a content hash; compare with the manifest. If a file newly matches `docs.exclude`, treat it like a deleted source file (remove its note and index entries).
-5. For changed or new files, write the note to `<vaultPath>/<release>/<relative path>` with YAML front matter:
+3. Each branch has its own clone at `<clonePath>/<branch>/` (D10). With no clone: `git clone --depth 1 --single-branch --branch <branch> <repo>` into a temp folder, renamed into place when complete. Otherwise `git fetch --depth 1 <repo> <branch>`, then reset to `FETCH_HEAD` and `git clean`, only after the fetch succeeded. A full shallow clone is fine (A6: 399 MB), so no sparse checkout.
+4. Walk `markdown/` only (the repo's `legal/` folder and other root files are ignored), without following symlinks. Skip non-`.md` files and symlinks; skip files matching `docs.exclude`; skip and record empty or whitespace-only files (`docs.skipEmptyFiles`) and files that are not UTF-8. If a file newly matches `docs.exclude`, treat it like a deleted source file (remove its note and index entries). `docs.exclude` globs are matched against the whole path relative to the release folder: `*` and `?` stay in one folder, `**` matches any number of folders.
+5. Convert every note and hash the result (release, path and converted body; not the commit or time) and compare with the manifest, so a note is also rewritten when a link target appears or disappears. Write changed or new notes to `<vaultPath>/<release>/<path relative to markdown/>` (no `markdown/` prefix) with YAML front matter. `source_commit` and `synced_at` are those of the last sync that changed the note, so an upstream commit does not rewrite unchanged notes:
    ```yaml
    ---
    release: brazil
@@ -289,19 +293,20 @@ The proxy is one process shared by every project, but `allowCloud`, `isConfident
    tags: [servicenow-docs, brazil]
    ---
    ```
-   Keep the body unchanged except for two things so the notes work well in Obsidian: (a) convert absolute `raw.githubusercontent.com/ServiceNow/ServiceNowDocs/<branch>/markdown/...` links that point at a file present in the vault into relative links, so clicking them opens the note in Obsidian (leave every other link as it is); **[VALIDATE]** the real link format before implementing; (b) copy `llms.txt` to `<vaultPath>/<release>/llms.txt`.
+   Keep the body unchanged except for two things so the notes work well in Obsidian: (a) convert absolute `raw.githubusercontent.com/ServiceNow/ServiceNowDocs/<branch>/markdown/...` links that point at a file present in the vault into relative links, so clicking them opens the note in Obsidian (leave every other link as it is, including links to another release's branch, D10; format validated in A8); the owner and repo name come from `docs.repo`, and a non-GitHub `docs.repo` leaves links unchanged; (b) copy `llms.txt` to `<vaultPath>/<release>/llms.txt`.
 6. Remove notes whose source files no longer exist. Never delete outside `<vaultPath>/<release>/`, and never write or delete anything under `<vaultPath>/<docs.customDir>/` (the user's own notes), `<vaultPath>/projects/`, `<vaultPath>/.obsidian/`, or `mindmap.outputDir`; those belong to the user and to the mind map writer. Reject any source path containing `..` or an absolute path.
-7. Write `<vaultPath>/<release>/.sync-manifest.json` (file hashes, commit, counts, skipped-empty list, timestamp).
-8. Update the FTS index (7.2) for changed notes only.
+7. Write `<vaultPath>/<release>/.sync-manifest.json` last (note hashes, commit, counts, skipped-empty list, `syncedAt` = last time a note changed, `checkedAt` = last successful run). Without a usable manifest, step 6 deletes only `.md` notes whose front matter shows the sync wrote them.
+8. Update the FTS index (7.2) for changed notes only (M3).
 9. Print a summary: added, updated, removed, skipped-empty, commit.
 
 **Incrementality:** use the manifest content hashes, not `git diff`, because shallow clones lack history.
-**Idempotence:** running the command twice with no upstream changes changes nothing.
-**When it runs:** only when the user runs it (the vault does not update itself). `scopecraft doctor` should report the vault's last sync time and warn when it is older than about a month.
+**Idempotence:** running the command twice with no upstream changes changes no note; only the manifest's `checkedAt` is updated.
+**When it runs:** only when the user runs it (the vault does not update itself). `scopecraft doctor` reports the vault's last sync time (`checkedAt`) and warns when it is older than `docs.syncWarnAfterDays` (default 31).
+**Concurrency:** a lock file `<clonePath>/.scopecraft-sync.lock` stops two syncs at once; a lock left by a process that no longer runs is taken over.
 **Release change:** a new release builds into its own `<vaultPath>/<release>/` folder and index; never overwrite another release's vault. Changing `instance.release` is a config edit followed by `scopecraft vault sync`; the old release folder is left in place for the user to delete by hand.
-**Hand edits:** files under `<release>/` are owned by the sync and may be overwritten. Users add their own knowledge in `<vaultPath>/<docs.customDir>/` instead. Say this in the README and in the front matter or a `README.md` that the sync writes into the release folder.
-**Optional:** if `includeNowSdkExplain` is true and `npx @servicenow/sdk` is available (`explain` needs version 4.6.0 or later), export its topics into `<vault>/<release>/now-sdk/`. Skip with a notice if unavailable.
-**Failure handling:** network or git errors leave the existing vault untouched (write to a temp directory, then swap).
+**Hand edits:** files under `<release>/` are owned by the sync and may be overwritten. Users add their own knowledge in `<vaultPath>/<docs.customDir>/` instead. Say this in the README and in the `README.md` that the sync writes into the release folder (skipped with a notice if the docs have their own top-level `README.md`).
+**Optional (deferred, D10):** if `includeNowSdkExplain` is true and `npx @servicenow/sdk` is available (`explain` needs version 4.6.0 or later), export its topics into `<vault>/<release>/now-sdk/`. Not built yet: the sync prints a notice and skips it.
+**Failure handling:** all git work happens before the vault is touched, so network or git errors leave the existing vault untouched. Changed notes are written to the hidden staging folder `<vaultPath>/.scopecraft-staging/<release>/` first and moved into place only when all of them were prepared; the manifest is written last, so an interrupted run is finished by the next one (D10).
 **Obsidian size risk:** a very large vault can make Obsidian slow to open and index. **[VALIDATE]** with the real file count in M0 and M2. Mitigations: keep only the active release in the vault, tell the user to exclude other releases under Obsidian's *Files & links > Excluded files*, and never put the SQLite index or manifest-heavy artifacts inside the vault (the manifest is a small dot-file in the release folder, which Obsidian ignores).
 
 ### 7.2 Retrieval (`vault/index.py`, `mcp/server.py`)
@@ -431,7 +436,7 @@ Rules: never send before an explicit approval when the setting is on; the approv
 
 | Command | Purpose |
 |---|---|
-| `scopecraft doctor [--project-dir DIR]` | Check config, LM Studio reachability, proxy status, API key env var present (name only, never print the value), vault freshness, git, optional tools, and the project registry (paths that no longer exist); print fixes; exit 1 on any failure. Built in M1: Python, config, git, LM Studio (`GET /models`, is `local.model` served), key variable, redaction profile, current project (valid, registered), registry. Added later: vault freshness (M2), proxy status (M4), cloud model probes (M6), OpenCode provider check (M7/M8) |
+| `scopecraft doctor [--project-dir DIR]` | Check config, LM Studio reachability, proxy status, API key env var present (name only, never print the value), vault freshness, git, optional tools, and the project registry (paths that no longer exist); print fixes; exit 1 on any failure. Built in M1: Python, config, git, LM Studio (`GET /models`, is `local.model` served), key variable, redaction profile, current project (valid, registered), registry. Added in M2: vault freshness (manifest `checkedAt` against `docs.syncWarnAfterDays`). Added later: proxy status (M4), cloud model probes (M6), OpenCode provider check (M7/M8) |
 | `scopecraft init` | Ask for the project settings and write `.scopecraft/project.json` with a new `projectId`; register the project in `~/.scopecraft/projects.json`; create the state file; create the mind map in the Obsidian vault (with the cloud-sync warning from 7.7); print (or offer to write) the project's OpenCode config: the provider entry for the project URL (6a) plus the trimmed `policies` and `permissions` from 7.9; offer to copy `templates/AGENTS.md` into the project as `AGENTS.md` if absent; remind about `.gitignore`. Rerunning it on an initialized project shows the current settings and lets the user change them, keeping `projectId` |
 | `scopecraft vault sync` | Build/update vault (7.1) |
 | `scopecraft vault reindex` | Rebuild the search index from files on disk, including `custom/` (7.2) |
@@ -567,5 +572,5 @@ Work one milestone at a time. Stop for the user's review at the end of each.
 * ~~Does OpenCode's base prompt fit in `local.maxContextTokens` (A13)?~~ Answered in M0: only with a trimmed OpenCode config; default raised to 16384 (D3).
 * Can each project point OpenCode at its own proxy URL or header (A14)? If not, choose another way to identify projects before M4.
 * Whether OpenCode tolerates the approval pause (decide after M0 and confirm in M6).
-* How many files the real docs repo produces, and whether Obsidian stays responsive with them (decide mitigations in M0 and M2).
-* Whether the real docs link format can be converted to relative links as designed (check in M2).
+* How many files the real docs repo produces, and whether Obsidian stays responsive with them. File count answered in M2: 52,828 notes, 397 MB for brazil (A7); Obsidian responsiveness with the M2 output is still to be checked by the user.
+* ~~Whether the real docs link format can be converted to relative links as designed.~~ Answered in M0 and M2: yes, 234,879 links converted with none broken by the sync (A8).

@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from docs_fixture import DocsRepo, seed_brazil, use_fixture_repo
+
 KEY_VARIABLES = ("GROQ_API_KEY", "NVIDIA_API_KEY", "OPENROUTER_API_KEY")
 
 
@@ -24,3 +26,14 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for name in KEY_VARIABLES:
         monkeypatch.delenv(name, raising=False)
     return home
+
+
+@pytest.fixture
+def docs_repo(tmp_path: Path, isolated_env: Path, monkeypatch: pytest.MonkeyPatch) -> DocsRepo:
+    """A synthetic docs repo with a seeded `brazil` branch, reachable at the default URL."""
+    # The git identity and URL rewrite must exist before the fixture repo commits.
+    repo_root = tmp_path / "upstream"
+    use_fixture_repo(repo_root, isolated_env, monkeypatch)
+    repo = DocsRepo(repo_root)
+    seed_brazil(repo)
+    return repo

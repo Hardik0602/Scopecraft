@@ -200,6 +200,31 @@ def test_exclude_patterns_must_be_relative(pattern: str) -> None:
         _global({"docs": {"exclude": [pattern]}})
 
 
+@pytest.mark.parametrize(
+    "repo",
+    [
+        "http://github.com/ServiceNow/ServiceNowDocs.git",
+        "https://user:pw@github.com/ServiceNow/ServiceNowDocs.git",
+        "/local/path/repo",
+        "git@github.com:ServiceNow/ServiceNowDocs.git",
+    ],
+)
+def test_docs_repo_must_be_https_without_credentials(repo: str) -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"docs": {"repo": repo}})
+    assert "docs.repo" in _error_locs(exc)
+
+
+@pytest.mark.parametrize("days", [0, -1, "31", True])
+def test_sync_warn_after_days_is_positive_int(days: Any) -> None:
+    with pytest.raises(ValidationError):
+        _global({"docs": {"syncWarnAfterDays": days}})
+
+
+def test_sync_warn_after_days_default() -> None:
+    assert GlobalConfig().docs.sync_warn_after_days == 31
+
+
 def test_branch_map_validated() -> None:
     assert _global({"docs": {"branchMap": {"zurich": "zurich-v2"}}}).docs.branch_map == {
         "zurich": "zurich-v2"

@@ -15,7 +15,8 @@ docs:
   includeNowSdkExplain: true
   skipEmptyFiles: true
   customDir: custom           # your own notes: <vaultPath>/<customDir>/ ; sync never touches it, the index includes it
-  exclude: []                 # glob patterns (relative to the release folder) left out of the vault and index, e.g. ["markdown/legal/**"]
+  exclude: []                 # globs relative to the release folder, left out of the vault and index; `**` = any folders, e.g. ["better-together/**"]
+  syncWarnAfterDays: 31       # `scopecraft doctor` warns when the last `vault sync` is older than this
 
 local:
   endpoint: http://127.0.0.1:1234/v1      # LM Studio server

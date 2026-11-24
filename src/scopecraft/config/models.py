@@ -161,6 +161,12 @@ class DocsConfig(ConfigModel):
     skip_empty_files: bool = True
     custom_dir: str = "custom"
     exclude: list[str] = Field(default_factory=list)
+    sync_warn_after_days: int = Field(default=31, ge=1)
+
+    @field_validator("repo")
+    @classmethod
+    def _repo(cls, value: str) -> str:
+        return _check_http_url(value, require_https=True)
 
     @field_validator("branch_map")
     @classmethod

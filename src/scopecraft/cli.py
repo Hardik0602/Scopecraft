@@ -8,7 +8,10 @@ from typing import Annotated
 import typer
 
 from scopecraft import __version__
+from scopecraft.config.loader import ConfigError, load_global
 from scopecraft.doctor import Status, run_doctor
+from scopecraft.vault.layout import VaultError
+from scopecraft.vault.sync import SyncSummary, sync_vault
 
 app = typer.Typer(
     name="scopecraft",
@@ -57,6 +60,60 @@ def doctor(
     typer.echo(f"\n{failed} failed, {warned} warning(s).")
     if failed:
         raise typer.Exit(code=1)
+
+
+vault_app = typer.Typer(
+    help="Build and update the ServiceNow docs vault.",
+    no_args_is_help=True,
+)
+app.add_typer(vault_app, name="vault")
+
+
+def _print_summary(summary: SyncSummary) -> None:
+    typer.echo(
+        f"\nSynced release {summary.release} (branch {summary.branch}, "
+        f"commit {summary.commit[:12]}) into {summary.release_dir}"
+    )
+    typer.echo(
+        f"  notes:   {summary.added} added, {summary.updated} updated, "
+        f"{summary.removed} removed, {summary.unchanged} unchanged ({summary.notes} in total)"
+    )
+    typer.echo(
+        f"  skipped: {len(summary.skipped_empty)} empty, "
+        f"{len(summary.skipped_unreadable)} not UTF-8, "
+        f"{summary.excluded} by docs.exclude, {summary.ignored} not markdown or symlinks"
+    )
+    typer.echo(
+        f"  links:   {summary.links_converted} converted to vault links, "
+        f"{summary.links_left} left as web links"
+    )
+    if summary.skipped_empty or summary.skipped_unreadable:
+        typer.echo("  skipped files are listed in the release folder's .sync-manifest.json")
+    for notice in summary.notices:
+        typer.echo(f"  note: {notice}")
+
+
+@vault_app.command("sync")
+def vault_sync() -> None:
+    """Build or update the Obsidian docs vault for instance.release."""
+    try:
+        config = load_global()
+    except ConfigError as exc:
+        typer.echo(exc.format(), err=True)
+        raise typer.Exit(code=1) from None
+    try:
+        summary = sync_vault(config, progress=typer.echo)
+    except VaultError as exc:
+        typer.echo(f"Vault sync failed: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    except KeyboardInterrupt:
+        typer.echo(
+            "\nInterrupted. Run `scopecraft vault sync` again to finish; "
+            "notes not yet written are picked up then.",
+            err=True,
+        )
+        raise typer.Exit(code=130) from None
+    _print_summary(summary)
 
 
 def main() -> None:

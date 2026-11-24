@@ -1,9 +1,9 @@
 """`scopecraft doctor`: check the setup and print fixes.
 
-M1 covers: Python version, global config, git, the local model server, the
-cloud key variable (name only), the redaction profile, the current project and
-the project registry. Later milestones add proxy status (M4), vault freshness
-(M2), cloud model probes (M6) and the OpenCode provider check (M7/M8).
+Covers: Python version, global config, git, the local model server, the cloud
+key variable (name only), the redaction profile, the current project, the
+project registry (M1) and vault freshness (M2). Later milestones add proxy
+status (M4), cloud model probes (M6) and the OpenCode provider check (M7/M8).
 
 Doctor never reads the value of the cloud key variable; it only checks that a
 variable with that name exists in the environment.
@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 
@@ -25,6 +26,9 @@ from scopecraft.config.loader import ConfigError, effective_config, load_global,
 from scopecraft.config.models import GlobalConfig
 from scopecraft.config.registry import RegistryError, load_registry, stale_entries
 from scopecraft.util import paths
+from scopecraft.vault.layout import VaultError, build_layout
+from scopecraft.vault.manifest import ManifestError, load_manifest
+from scopecraft.vault.sync import parse_iso_utc
 
 #: Seconds to wait for the local model server to answer `GET /models`.
 LOCAL_PROBE_TIMEOUT_SECONDS = 3.0
@@ -69,11 +73,12 @@ def run_doctor(
     checks.append(config_check)
     checks.append(check_git())
     if config is None:
-        skipped = ("local model server", "cloud key", "redaction profile", "project")
+        skipped = ("local model server", "cloud key", "vault", "redaction profile", "project")
         checks += [Check(name, Status.SKIP, "needs a valid global config") for name in skipped]
     else:
         checks.append(check_local_server(config, http_client))
         checks.append(check_cloud_key(config))
+        checks.append(check_vault(config))
         checks += check_project_and_profile(config, project_dir)
     checks.append(check_registry())
     return checks
@@ -176,6 +181,47 @@ def check_cloud_key(config: GlobalConfig) -> Check:
         f"export {variable} only in the terminal that runs `scopecraft proxy start`, "
         "never in your shell profile",
     )
+
+
+def check_vault(config: GlobalConfig, now: datetime | None = None) -> Check:
+    """Is there a synced vault for the configured release, and is it recent?"""
+    name = "vault"
+    sync_hint = "run `scopecraft vault sync`"
+    try:
+        layout = build_layout(config)
+    except VaultError as exc:
+        return Check(name, Status.FAIL, str(exc), "fix the docs or mindmap settings in the config")
+    try:
+        manifest = load_manifest(layout.manifest_path)
+    except ManifestError as exc:
+        return Check(name, Status.WARN, str(exc), f"{sync_hint} to rebuild it")
+    if manifest is None:
+        return Check(
+            name,
+            Status.WARN,
+            f"no synced vault for release {layout.release} at {layout.release_dir}",
+            sync_hint,
+        )
+    try:
+        checked = parse_iso_utc(manifest.checked_at)
+    except ValueError:
+        return Check(
+            name, Status.WARN, f"{layout.manifest_path} has an invalid checkedAt", sync_hint
+        )
+    age_days = ((now or datetime.now(UTC)) - checked).days
+    detail = (
+        f"{layout.release} at {layout.release_dir}: {len(manifest.notes)} notes, "
+        f"commit {manifest.commit[:12]}, last sync {manifest.checked_at} ({age_days} days ago)"
+    )
+    limit = config.docs.sync_warn_after_days
+    if age_days > limit:
+        return Check(
+            name,
+            Status.WARN,
+            f"{detail}; older than docs.syncWarnAfterDays ({limit})",
+            f"{sync_hint} (ServiceNow republishes the docs about monthly)",
+        )
+    return Check(name, Status.OK, detail)
 
 
 def check_project_and_profile(config: GlobalConfig, project_dir: Path) -> list[Check]:
