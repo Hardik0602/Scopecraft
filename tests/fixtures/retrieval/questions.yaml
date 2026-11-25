@@ -1,0 +1,181 @@
+# M3 retrieval test set (guide section 8): 20 representative ServiceNow developer
+# questions and the notes that answer them, for release brazil.
+#
+# A question counts as answered when one of its top `k` search results is official
+# docs whose path matches one of its `relevant` globs. Globs are relative to the
+# release folder (`*` stays in one folder, `**` crosses folders), so a page that the
+# docs publish in two folders counts in either. Custom notes never count.
+#
+# The judgements were made from note titles and headings in ServiceNowDocs brazil
+# commit 08d5adb69e29 (52,828 notes) before any search was run on these questions,
+# and were shown to the user before scoring. Names such as x_acme_widget are synthetic.
+#
+# Run: SCOPECRAFT_CONFIG=<config with a synced, indexed vault> python scripts/eval_retrieval.py
+
+release: brazil
+k: 5
+target: 0.7
+
+questions:
+  - id: q01
+    topic: GlideAjax from a client script
+    question: How do I call a server-side script include from a client script using GlideAjax?
+    relevant:
+      - "**/c_GlideAjaxAPI.md"  # GlideAjax - Client
+      - "**/scripts/p_AJAX.md"  # AJAX scripts: GlideAjax class, client and server side
+      - "**/scripts/c_ScriptIncludes.md"  # Script includes (client callable)
+
+  - id: q02
+    topic: GlideRecord query
+    question: How do I query the x_acme_widget_order table with GlideRecord and addQuery in a server script?
+    relevant:
+      - "**/c_GlideRecordScopedAPI.md"  # GlideRecord - Scoped
+      - "**/c_GlideRecordAPI.md"  # GlideRecord - Global
+
+  - id: q03
+    topic: Business rule timing
+    question: When does a before business rule run compared to an after or async business rule?
+    relevant:
+      - "**/business-rules-classic/c_BusinessRules.md"  # Classic Business rules > When business rules run
+      - "**/business-rules-classic/t_CreatingABusinessRule.md"  # Create a business rule (When field)
+      - "**/r_ExecutionOrderScriptsAndEngines.md"  # Execution order of scripts and engines
+      - "**/execution-order-scripts-engines.md"  # same page in the approvals folders
+
+  - id: q04
+    topic: ACL script
+    question: How do I write an ACL script that sets the answer variable to grant or deny access?
+    relevant:
+      - "platform-security/access-control/t_CreateAnACLRule.md"  # Configure an ACL (script, answer)
+      - "platform-security/access-control/exploring-access-control-list.md"  # Explore ACLs (script, answer)
+      - "platform-security/access-control/acl-rule-types.md"  # ACL types
+      - "platform-security/access-control/acl-advanced-config.md"  # Advanced ACL configuration
+
+  - id: q05
+    topic: Scripted REST path parameter
+    question: How do I create a Scripted REST API resource and read a path parameter from the request?
+    relevant:
+      - "**/c_ScriptableServiceRequest.md"  # RESTAPIRequest - pathParams
+      - "**/r_ScriptedRESTServiceScriptExamples.md"  # Scripted REST API example - script samples
+      - "**/t_CreateAScriptedRESTAPIResource.md"  # Create a scripted REST API resource
+      - "**/c_CustomWebServices.md"  # Scripted REST APIs
+      - "**/c_ScriptedRESTAPIExamples.md"  # Scripted REST API examples
+
+  - id: q06
+    topic: GlideAggregate
+    question: How do I count x_acme_widget_order records grouped by state with GlideAggregate?
+    relevant:
+      - "**/c_GlideAggregateScopedAPI.md"  # GlideAggregate - Scoped
+      - "**/c_GlideAggregateAPI.md"  # GlideAggregate - Global
+
+  - id: q07
+    topic: onChange client script with g_form
+    question: How do I write an onChange client script that hides a field with g_form when another field changes?
+    relevant:
+      - "**/c_GlideFormAPI.md"  # GlideForm (g_form) - Client
+      - "**/GlideFormAPINX.md"  # GlideForm (Next Experience) - Client
+      - "**/scripts/client-scripts.md"  # Client scripts
+
+  - id: q08
+    topic: Flow Designer custom action script
+    question: How do I build a custom Flow Designer action with a script step that uses inputs and outputs?
+    relevant:
+      - "build-workflows/workflow-studio/javascript-step-action-designer.md"  # Script step
+      - "build-workflows/workflow-studio/create-action.md"  # Create an action
+      - "build-workflows/workflow-studio/create-action-input-from-step-input.md"  # action input from a step input
+
+  - id: q09
+    topic: Recursive business rule
+    question: How do I stop a business rule from triggering itself again when it updates the current record?
+    relevant:
+      - "**/business-rules-classic/c_BusinessRules.md"  # Classic Business rules > Prevent recursive business rules
+
+  - id: q10
+    topic: UI action client and server code
+    question: How do I make a UI action run client-side code first and then server-side code with gsftSubmit?
+    relevant:
+      - "**/scripts/useful-client-side-scripts.md"  # Using client and server code in a UI action
+      - "platform-administration/t_EditingAUIAction.md"  # Create a UI action (Client, Onclick)
+      - "platform-administration/c_UIActions.md"  # Defining UI actions
+
+  - id: q11
+    topic: Transform map script
+    question: How do I skip a source row in a transform map script during an import?
+    relevant:
+      - "**/r_TransformationScriptVariables.md"  # Transformation script variables (ignore)
+      - "**/r_MapWithTransformationEventScripts.md"  # Map with transformation event scripts
+      - "**/c_MapExplicitTransformMapScripts.md"  # Map with explicit transform map scripts
+
+  - id: q12
+    topic: Update sets
+    question: How do I preview and commit a retrieved update set on the target instance?
+    relevant:
+      - "**/t_PreviewARemoteUpdateSet.md"  # Preview a remote update set
+      - "**/t_CommitAnUpdateSet.md"  # Commit an update set
+      - "**/us-hier-preview.md"  # preview an update set batch
+      - "**/us-hier-commit.md"  # commit an update set batch
+
+  - id: q13
+    topic: Cross-scope table access
+    question: How do I let another application scope read records in my scoped table x_acme_widget?
+    relevant:
+      - "application-development/c_ApplicationAccessSettings.md"  # Application access settings
+      - "application-development/c_CrossScopePrivilegeRecord.md"  # Cross-scope privilege record
+      - "application-development/set-RCA-level.md"  # Define cross-scope access to an application resource
+      - "application-development/arp-cross-scope-privilege.md"  # Cross scope privilege
+
+  - id: q14
+    topic: ATF form test
+    question: How do I create an Automated Test Framework test that opens a new form, sets field values and submits it?
+    relevant:
+      - "application-development/automated-test-framework-atf/test-steps-form-category.md"  # Form category steps
+      - "application-development/automated-test-framework-atf/atf-use-basic-form.md"  # use case: basic form operations
+      - "application-development/automated-test-framework-atf/atf-tut-build-first.md"  # Build and run your first automated test
+
+  - id: q15
+    topic: Business days with a schedule
+    question: How do I add three business days to a date using a schedule in a server script?
+    relevant:
+      - "**/c_GlideScheduleScopedAPI.md"  # GlideSchedule - add(GlideDateTime, GlideDuration)
+
+  - id: q16
+    topic: Script logging
+    question: How do I write log messages from a scoped application script for debugging?
+    relevant:
+      - "**/c_GlideSystemScopedAPI.md"  # Scoped GlideSystem - info(), debug()
+      - "**/scripts/c_WritingToTheDebugLog.md"  # Writing to the debug log
+      - "**/scripts/script-debug-overview.md"  # Debugging scripts
+
+  - id: q17
+    topic: UI policy or client script
+    question: Should I use a UI policy or a client script to make a field mandatory on a form?
+    relevant:
+      - "platform-administration/t_CreateAUIPolicy.md"  # Using UI policies
+      - "**/scripts/client-script-best-practices.md"  # client script guidelines (discusses UI policies)
+
+  - id: q18
+    topic: Scheduled job
+    question: How do I schedule a script to run every night at 2 AM?
+    relevant:
+      - "platform-administration/time-configuration/t_CreateAScheduledJob.md"  # Create a scheduled job
+      - "platform-administration/time-configuration/c_ScheduledJobs.md"  # Scheduled jobs
+      - "platform-administration/time-configuration/customize-run-times-for-scheduled-jobs.md"
+      - "platform-administration/time-configuration/advanced-options-for-scheduled-jobs.md"
+
+  - id: q19
+    topic: Outbound REST with RESTMessageV2
+    question: How do I send an outbound REST request with RESTMessageV2 and read the response body?
+    relevant:
+      - "**/c_RESTMessageV2API.md"  # RESTMessageV2 - Scoped, Global
+      - "**/c_RESTResponseV2API.md"  # RESTResponseV2
+      - "**/r_DirectRESTMessageV2Example.md"  # Direct RESTMessageV2 example
+      - "**/r_RecordlessRESTMessageV2Example.md"  # Recordless RESTMessageV2 example
+
+  - id: q20
+    topic: Events and notifications
+    question: How do I register a custom event and fire it with gs.eventQueue to trigger an email notification?
+    relevant:
+      - "**/system-events/t_RegisterAnEvent.md"  # Register an event
+      - "**/system-events/c_EventRegistry.md"  # Event registry
+      - "**/t_CreateYourOwnEvent.md"  # Create your own event
+      - "**/c_GlideSystemScopedAPI.md"  # Scoped GlideSystem - eventQueue()
+      - "**/c_GlideSystemAPI.md"  # GlideSystem - eventQueue()

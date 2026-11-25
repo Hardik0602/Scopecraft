@@ -26,8 +26,41 @@ Handler = Callable[[httpx.Request], httpx.Response]
 
 
 def _models_ok(request: httpx.Request) -> httpx.Response:
+    if request.url.path == "/health":  # the proxy is running
+        return _proxy_health(request)
+    if request.url.path == "/api/v0/models":
+        return _lmstudio_models(request)
     assert request.url.path == "/v1/models"
     return httpx.Response(200, json={"data": [{"id": MODEL}, {"id": "other-model"}]})
+
+
+def _lmstudio_models(
+    request: httpx.Request, state: str = "loaded", context: int | None = 16386
+) -> httpx.Response:
+    """LM Studio's /api/v0/models, shaped like the user's real reply on 2026-11-25."""
+    assert str(request.url) == "http://127.0.0.1:1234/api/v0/models"
+    gemma: dict[str, Any] = {"id": MODEL, "object": "model", "state": state}
+    gemma["max_context_length"] = 262144
+    if context is not None:
+        gemma["loaded_context_length"] = context
+    other = {"id": "qwen2.5-coder-14b-instruct-mlx", "state": "not-loaded"}
+    return httpx.Response(200, json={"data": [gemma, other], "object": "list"})
+
+
+def _lmstudio(**entry: Any) -> Handler:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v0/models":
+            return _lmstudio_models(request, **entry)
+        return _models_ok(request)
+
+    return handler
+
+
+def _proxy_health(request: httpx.Request, version: str = __version__) -> httpx.Response:
+    assert str(request.url) == "http://127.0.0.1:8787/health"
+    return httpx.Response(
+        200, json={"status": "ok", "service": "scopecraft-proxy", "version": version}
+    )
 
 
 def _refused(request: httpx.Request) -> httpx.Response:
@@ -93,7 +126,8 @@ def test_doctor_all_ok(
     result = runner.invoke(app, ["doctor", "--project-dir", str(root)])
     assert result.exit_code == 0, result.output
     assert "0 failed" in result.output
-    assert f"serves {MODEL}" in result.output
+    assert f"serves {MODEL}, loaded with 16386 context" in result.output
+    assert "[ OK ] proxy: running at http://127.0.0.1:8787" in result.output
     assert "Acme Widgets (acme-widget-1a2b), release brazil" in result.output
     assert "cloud allowed by its settings" in result.output
 
@@ -169,6 +203,120 @@ def test_local_server_bad_replies(
 ) -> None:
     mock_http(lambda _r: response)
     assert doctor.check_local_server(GlobalConfig()).status is Status.WARN
+
+
+def test_loaded_with_enough_context(mock_http: Callable[[Handler], None]) -> None:
+    check = doctor.check_local_server(GlobalConfig())
+    assert check.status is Status.OK
+    assert check.detail.endswith(f"serves {MODEL}, loaded with 16386 context")
+
+
+def test_loaded_with_too_little_context(mock_http: Callable[[Handler], None]) -> None:
+    mock_http(_lmstudio(context=8192))
+    check = doctor.check_local_server(GlobalConfig())
+    assert check.status is Status.WARN
+    assert "context length of 8192, below local.maxContextTokens (16384)" in check.detail
+    assert "at least 16384" in check.fix
+    assert "default" in check.fix
+
+
+def test_downloaded_but_not_loaded(mock_http: Callable[[Handler], None]) -> None:
+    mock_http(_lmstudio(state="not-loaded", context=None))
+    check = doctor.check_local_server(GlobalConfig())
+    assert check.status is Status.WARN
+    assert "not loaded" in check.detail
+    assert "default" in check.fix
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        httpx.Response(404, text="not found"),
+        httpx.Response(200, text="not json"),
+        httpx.Response(200, json={"data": [{"id": "other-model", "state": "loaded"}]}),
+        httpx.Response(200, json={"data": [{"id": MODEL, "state": "loaded"}]}),
+        httpx.Response(200, json={"data": [{"id": MODEL}]}),
+    ],
+)
+def test_context_unknown_is_not_a_problem(
+    mock_http: Callable[[Handler], None], reply: httpx.Response
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return reply if request.url.path == "/api/v0/models" else _models_ok(request)
+
+    mock_http(handler)
+    check = doctor.check_local_server(GlobalConfig())
+    assert check.status is Status.OK
+    assert "loaded context length not checked" in check.detail
+
+
+def test_endpoint_without_v1_skips_the_context_check(
+    mock_http: Callable[[Handler], None],
+) -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        return httpx.Response(200, json={"data": [{"id": MODEL}]})
+
+    mock_http(handler)
+    config = GlobalConfig.model_validate({"local": {"endpoint": "http://127.0.0.1:9000/openai"}})
+    check = doctor.check_local_server(config)
+    assert check.status is Status.OK
+    assert seen == ["/openai/models"]
+
+
+def test_proxy_running(mock_http: Callable[[Handler], None]) -> None:
+    mock_http(_proxy_health)
+    check = doctor.check_proxy(GlobalConfig())
+    assert check.status is Status.OK
+    assert check.detail == f"running at http://127.0.0.1:8787 (version {__version__})"
+
+
+def test_proxy_not_running_is_a_warning(mock_http: Callable[[Handler], None]) -> None:
+    mock_http(_refused)
+    check = doctor.check_proxy(GlobalConfig())
+    assert check.status is Status.WARN
+    assert "not running" in check.detail
+    assert "scopecraft proxy start" in check.fix
+
+
+def test_proxy_old_version_asks_for_restart(mock_http: Callable[[Handler], None]) -> None:
+    mock_http(lambda r: _proxy_health(r, version="0.0.1"))
+    check = doctor.check_proxy(GlobalConfig())
+    assert check.status is Status.WARN
+    assert "0.0.1" in check.detail
+    assert "restart" in check.fix
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(404, text="not found"),
+        httpx.Response(200, text="<html>other app</html>"),
+        httpx.Response(200, json={"status": "ok"}),
+    ],
+)
+def test_other_program_on_the_proxy_port(
+    mock_http: Callable[[Handler], None], response: httpx.Response
+) -> None:
+    mock_http(lambda _r: response)
+    check = doctor.check_proxy(GlobalConfig())
+    assert check.status is Status.WARN
+    assert "something other than the scopecraft proxy" in check.detail
+    assert "8787" in check.fix
+
+
+def test_proxy_ipv6_listen_url(mock_http: Callable[[Handler], None]) -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        raise httpx.ConnectError("refused", request=request)
+
+    mock_http(handler)
+    doctor.check_proxy(GlobalConfig.model_validate({"proxy": {"listen": "[::1]:9000"}}))
+    assert seen == ["http://[::1]:9000/health"]
 
 
 def test_cloud_key_missing_and_disabled() -> None:

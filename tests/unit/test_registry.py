@@ -96,9 +96,10 @@ def test_stale_entries(tmp_path: Path) -> None:
 # --- resolve_project: every failure is confidential with cloud blocked -------------
 
 
-def _assert_blocked(project_id: str | None, target: Path, reason_part: str) -> None:
+def _assert_blocked(project_id: str | None, target: Path, reason_part: str, code: str) -> None:
     ctx = reg.resolve_project(project_id, registry=target)
     assert not ctx.identified
+    assert ctx.code == code
     assert ctx.is_confidential is True
     assert ctx.allow_cloud is False
     assert reason_part in ctx.reason
@@ -115,42 +116,58 @@ def test_resolve_known_project(tmp_path: Path) -> None:
 
 
 def test_resolve_no_id(tmp_path: Path) -> None:
-    _assert_blocked(None, tmp_path / "projects.json", "no project id")
-    _assert_blocked("", tmp_path / "projects.json", "no project id")
+    _assert_blocked(None, tmp_path / "projects.json", "no project id", "no_project_id")
+    _assert_blocked("", tmp_path / "projects.json", "no project id", "no_project_id")
 
 
 def test_resolve_unknown_id(tmp_path: Path) -> None:
-    _assert_blocked("globex-hr-9z9z", tmp_path / "projects.json", "unknown project id")
+    target = tmp_path / "projects.json"
+    _assert_blocked("globex-hr-9z9z", target, "unknown project id", "unknown_project")
 
 
 def test_resolve_corrupt_registry(tmp_path: Path) -> None:
     target = tmp_path / "projects.json"
     target.write_text("{oops")
-    _assert_blocked(PID, target, "registry unusable")
+    _assert_blocked(PID, target, "registry unusable", "registry_unusable")
 
 
 def test_resolve_folder_gone(tmp_path: Path) -> None:
     target = tmp_path / "projects.json"
     reg.register(PID, tmp_path / "gone", registry=target)
-    _assert_blocked(PID, target, "does not exist")
+    _assert_blocked(PID, target, "does not exist", "project_missing")
 
 
 def test_resolve_project_json_missing(tmp_path: Path) -> None:
     target = tmp_path / "projects.json"
     (tmp_path / "p").mkdir()
     reg.register(PID, tmp_path / "p", registry=target)
-    _assert_blocked(PID, target, "not found")
+    _assert_blocked(PID, target, "not found", "project_missing")
 
 
 def test_resolve_project_json_invalid(tmp_path: Path) -> None:
     target = tmp_path / "projects.json"
     root = _project(tmp_path / "p", allowCloud="yes")
     reg.register(PID, root, registry=target)
-    _assert_blocked(PID, target, "invalid")
+    _assert_blocked(PID, target, "invalid", "project_invalid")
 
 
 def test_resolve_id_mismatch(tmp_path: Path) -> None:
     target = tmp_path / "projects.json"
     root = _project(tmp_path / "p", project_id="globex-hr-9z9z")
     reg.register(PID, root, registry=target)
-    _assert_blocked(PID, target, "but the registry maps")
+    _assert_blocked(PID, target, "but the registry maps", "project_id_mismatch")
+
+
+@pytest.mark.parametrize(
+    "project_id", ["../evil", "Acme", "ab", "acme-widget-1a2b\n", "acme/widget", "a" * 65]
+)
+def test_resolve_malformed_id_never_reaches_the_registry(tmp_path: Path, project_id: str) -> None:
+    target = tmp_path / "projects.json"
+    target.write_text("{oops")  # a lookup would report registry_unusable instead
+    _assert_blocked(project_id, target, "wrong shape", "invalid_project_id")
+
+
+def test_resolve_success_has_no_code(tmp_path: Path) -> None:
+    target = tmp_path / "projects.json"
+    reg.register(PID, _project(tmp_path / "p"), registry=target)
+    assert reg.resolve_project(PID, registry=target).code == ""

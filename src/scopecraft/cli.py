@@ -9,9 +9,21 @@ import typer
 
 from scopecraft import __version__
 from scopecraft.config.loader import ConfigError, load_global
-from scopecraft.doctor import Status, run_doctor
+from scopecraft.config.models import GlobalConfig, split_listen
+from scopecraft.doctor import Status, check_local_server, run_doctor
+from scopecraft.mcp.server import run_stdio
+from scopecraft.proxy.app import TOKEN_HEADER, ProxyStartError, bind_socket, create_app, serve
+from scopecraft.util import logging as sclog
+from scopecraft.vault.index import IndexSummary, SearchIndexError, rebuild_index
 from scopecraft.vault.layout import VaultError
+from scopecraft.vault.search import format_results, search
 from scopecraft.vault.sync import SyncSummary, sync_vault
+
+#: Paths listed by name in a summary line before the rest are only counted.
+MAX_LISTED_PATHS = 5
+
+#: Most results `scopecraft vault search -k` shows (the same limit as search.topK).
+MAX_CLI_RESULTS = 10
 
 app = typer.Typer(
     name="scopecraft",
@@ -63,10 +75,54 @@ def doctor(
 
 
 vault_app = typer.Typer(
-    help="Build and update the ServiceNow docs vault.",
+    help="Build, index and search the ServiceNow docs vault.",
     no_args_is_help=True,
 )
 app.add_typer(vault_app, name="vault")
+
+
+def _load_config() -> GlobalConfig:
+    """Load the global config or exit with its error message."""
+    try:
+        return load_global()
+    except ConfigError as exc:
+        typer.echo(exc.format(), err=True)
+        raise typer.Exit(code=1) from None
+
+
+def _listed(paths: list[str]) -> str:
+    shown = ", ".join(paths[:MAX_LISTED_PATHS])
+    more = len(paths) - MAX_LISTED_PATHS
+    return f"{shown} and {more} more" if more > 0 else shown
+
+
+def _size(index: IndexSummary) -> str:
+    return f"{index.size_bytes / 1_000_000:.1f} MB"
+
+
+def _index_notes(index: IndexSummary) -> list[str]:
+    """`note:` lines about files an index build or update left out, and why."""
+    lines = [f"  note: {notice}" for notice in index.notices]
+    if index.not_synced:
+        lines.append(
+            f"  note: {len(index.not_synced)} file(s) in the release folder were not written by "
+            f"the sync, so they are not indexed as official docs: {_listed(index.not_synced)} "
+            "(put your own notes in the custom notes folder)"
+        )
+    if index.unreadable:
+        lines.append(
+            f"  note: {len(index.unreadable)} note(s) are not UTF-8 or not readable: "
+            f"{_listed(index.unreadable)}"
+        )
+    if index.custom_bad_release:
+        lines.append(
+            f"  note: {len(index.custom_bad_release)} custom note(s) have a front matter "
+            "`release:` that is not a release name or a list of names, so they are not "
+            f"indexed: {_listed(index.custom_bad_release)}"
+        )
+    if index.symlinks:
+        lines.append(f"  note: {index.symlinks} symlink(s) skipped")
+    return lines
 
 
 def _print_summary(summary: SyncSummary) -> None:
@@ -89,18 +145,28 @@ def _print_summary(summary: SyncSummary) -> None:
     )
     if summary.skipped_empty or summary.skipped_unreadable:
         typer.echo("  skipped files are listed in the release folder's .sync-manifest.json")
+    index = summary.index
+    if index is not None:
+        done = (
+            "built"
+            if index.rebuilt
+            else (f"{index.added} added, {index.updated} updated, {index.removed} removed;")
+        )
+        typer.echo(
+            f"  index:   {done} {index.docs_notes} docs notes, {index.custom_notes} custom "
+            f"notes, {index.chunks} sections ({_size(index)}) in {index.seconds:.1f} s"
+        )
     for notice in summary.notices:
         typer.echo(f"  note: {notice}")
+    if index is not None:
+        for line in _index_notes(index):
+            typer.echo(line)
 
 
 @vault_app.command("sync")
 def vault_sync() -> None:
-    """Build or update the Obsidian docs vault for instance.release."""
-    try:
-        config = load_global()
-    except ConfigError as exc:
-        typer.echo(exc.format(), err=True)
-        raise typer.Exit(code=1) from None
+    """Build or update the Obsidian docs vault and its search index for instance.release."""
+    config = _load_config()
     try:
         summary = sync_vault(config, progress=typer.echo)
     except VaultError as exc:
@@ -114,6 +180,170 @@ def vault_sync() -> None:
         )
         raise typer.Exit(code=130) from None
     _print_summary(summary)
+    if summary.index_error:
+        typer.echo(
+            f"\nSearch index not updated: {summary.index_error}\n"
+            "The vault is synced. Fix the cause, then run `scopecraft vault reindex`.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
+
+@vault_app.command("reindex")
+def vault_reindex(
+    release: Annotated[
+        str | None,
+        typer.Option("--release", help="Release to index (default: instance.release)."),
+    ] = None,
+) -> None:
+    """Rebuild the search index from the notes on disk, including your custom notes.
+
+    Run it after adding, editing or removing notes in the custom notes folder.
+    Notes are only read, never changed, so it is safe to run at any time.
+    """
+    config = _load_config()
+    try:
+        summary = rebuild_index(config, release, progress=typer.echo)
+    except SearchIndexError as exc:
+        typer.echo(f"Reindex failed: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    except KeyboardInterrupt:
+        typer.echo("\nInterrupted. The previous index, if any, is still in use.", err=True)
+        raise typer.Exit(code=130) from None
+    typer.echo(f"\nRebuilt the search index for release {summary.release} at {summary.index_path}")
+    typer.echo(
+        f"  notes:   {summary.docs_notes} docs, {summary.custom_notes} custom "
+        f"({summary.chunks} sections, {_size(summary)}) in {summary.seconds:.1f} s"
+    )
+    typer.echo(
+        f"  left out: {summary.excluded} by docs.exclude, "
+        f"{summary.custom_other_release} custom note(s) for another release"
+    )
+    for line in _index_notes(summary):
+        typer.echo(line)
+
+
+@vault_app.command("search")
+def vault_search(
+    query: Annotated[str, typer.Argument(help="Words to look for, e.g. 'GlideAjax getXMLAnswer'.")],
+    k: Annotated[
+        int | None,
+        typer.Option(
+            "-k",
+            "--results",
+            min=1,
+            max=MAX_CLI_RESULTS,
+            help="Number of results (default: search.topK).",
+        ),
+    ] = None,
+    release: Annotated[
+        str | None,
+        typer.Option("--release", help="Release to search (default: instance.release)."),
+    ] = None,
+) -> None:
+    """Search the docs index and print exactly what the search_vault tool returns."""
+    config = _load_config()
+    try:
+        result = search(config, query, release=release, k=k)
+    except SearchIndexError as exc:
+        typer.echo(f"Search failed: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(format_results(result, config.search.max_result_chars))
+    terms = ", ".join(result.terms) or "none"
+    typer.echo(
+        f"\n({len(result.hits)} result(s) in {result.seconds * 1000:.0f} ms; "
+        f"words searched: {terms})"
+    )
+
+
+mcp_app = typer.Typer(
+    help="Local tools for the coding agent (OpenCode), served over MCP.",
+    no_args_is_help=True,
+)
+app.add_typer(mcp_app, name="mcp")
+
+
+@mcp_app.command("serve")
+def mcp_serve(
+    project_dir: Annotated[
+        Path,
+        typer.Option(
+            "--project-dir",
+            help="Project folder whose release is searched (default: the current folder).",
+            file_okay=False,
+        ),
+    ] = Path(),
+) -> None:
+    """Run the search_vault MCP server on stdin and stdout (OpenCode starts it).
+
+    Register it in the project's opencode.json, for example:
+    "mcp": {"servers": {"scopecraft": {"type": "local",
+    "command": ["scopecraft", "mcp", "serve", "--project-dir", "<project folder>"]}}}
+    """
+    run_stdio(project_dir)
+
+
+proxy_app = typer.Typer(
+    help="The local model proxy that OpenCode sends its requests to.",
+    no_args_is_help=True,
+)
+app.add_typer(proxy_app, name="proxy")
+
+
+def _url_host(host: str) -> str:
+    return f"[{host}]" if ":" in host else host
+
+
+@proxy_app.command("start")
+def proxy_start(
+    allow_non_loopback: Annotated[
+        bool,
+        typer.Option(
+            "--allow-non-loopback",
+            help="Allow proxy.listen on an address other than 127.0.0.1 or [::1]. "
+            "Other machines could then use your local model; avoid unless you need it.",
+        ),
+    ] = False,
+) -> None:
+    """Run the proxy in this terminal until Ctrl-C (reads ~/.scopecraft/config.yaml)."""
+    try:
+        config = load_global(allow_non_loopback=allow_non_loopback)
+    except ConfigError as exc:
+        typer.echo(exc.format(), err=True)
+        raise typer.Exit(code=1) from None
+    host, port = split_listen(config.proxy.listen)
+    base = f"http://{_url_host(host)}:{port}"
+
+    local = check_local_server(config)
+    if local.status is not Status.OK:
+        # LM Studio may be started after the proxy, so this is a warning only.
+        typer.echo(f"warning: {local.detail}", err=True)
+        if local.fix:
+            typer.echo(f"  fix: {local.fix}", err=True)
+
+    try:
+        sock = bind_socket(host, port)
+    except ProxyStartError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+
+    typer.echo(f"scopecraft proxy {__version__} listening on {base}")
+    typer.echo(f"  project URL for OpenCode: {base}/p/<projectId>/v1")
+    typer.echo(f"  local model: {config.local.model} at {config.local.endpoint}")
+    typer.echo("  cloud: not built yet (M6); every request is served by the local model")
+    if config.proxy.local_token:
+        typer.echo(f"  callers must send the {TOKEN_HEADER} header (proxy.localToken)")
+    if allow_non_loopback and host not in ("127.0.0.1", "::1"):
+        typer.echo(f"  WARNING: listening on non-loopback address {host}", err=True)
+    typer.echo("Press Ctrl-C to stop. One metadata-only log line per request follows.")
+
+    sclog.configure()
+    sclog.log_event("proxy_start", port=port)
+    try:
+        serve(create_app(config), sock)
+    finally:
+        sock.close()
+        sclog.log_event("proxy_stop")
 
 
 def main() -> None:

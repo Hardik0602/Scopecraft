@@ -13,6 +13,9 @@ Order of work (guide 7.1), chosen so a failure never leaves the vault half-built
    gone or newly excluded, refresh `llms.txt` and the release `README.md`.
 6. Write the manifest last. An interrupted run leaves the old manifest, so the
    next run redoes whatever did not finish.
+7. Update the search index for the notes that changed (guide 7.1 step 8). A
+   failure here leaves the vault synced; the summary carries the error, and the
+   next sync or `scopecraft vault reindex` catches the index up.
 
 The sync writes only inside `<vaultPath>/<release>/` and its own staging folder;
 `custom/`, `projects/`, `.obsidian/` and `mindmap.outputDir` are never touched.
@@ -25,11 +28,12 @@ import shutil
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 from scopecraft.config.models import GlobalConfig
 from scopecraft.util.fsutil import write_atomic
+from scopecraft.util.timeutil import iso_utc, utc_now
 from scopecraft.vault.convert import (
     NoteSource,
     note_hash,
@@ -39,6 +43,7 @@ from scopecraft.vault.convert import (
     rewrite_links,
 )
 from scopecraft.vault.gitops import GitError, ensure_branch, update_clone
+from scopecraft.vault.index import IndexSummary, SearchIndexError, locate, update_docs_index
 from scopecraft.vault.layout import (
     LLMS_FILE_NAME,
     README_FILE_NAME,
@@ -84,6 +89,8 @@ class SyncSummary:
     skipped_empty: list[str] = field(default_factory=list)
     skipped_unreadable: list[str] = field(default_factory=list)
     notices: list[str] = field(default_factory=list)
+    index: IndexSummary | None = None
+    index_error: str = ""
 
     @property
     def notes(self) -> int:
@@ -100,20 +107,6 @@ class Scan:
     excluded: int = 0
     ignored: int = 0
     notices: list[str] = field(default_factory=list)
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
-def iso_utc(moment: datetime) -> str:
-    """`2026-11-24T10:00:00Z` (seconds precision, UTC)."""
-    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def parse_iso_utc(text: str) -> datetime:
-    """Inverse of `iso_utc`; raises ValueError for any other format."""
-    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
 
 
 # --- lock ------------------------------------------------------------------------
@@ -298,11 +291,15 @@ def _write_if_changed(path: Path, data: bytes) -> bool:
 
 
 def sync_vault(
-    config: GlobalConfig, *, clock: Clock = _utc_now, progress: Progress | None = None
+    config: GlobalConfig, *, clock: Clock = utc_now, progress: Progress | None = None
 ) -> SyncSummary:
     """Build or update `<vaultPath>/<release>/`; raise VaultError on expected failures."""
     say = progress or (lambda _msg: None)
     layout = build_layout(config)
+    try:
+        locate(config)  # refuse a bad search.indexPath before anything is touched
+    except SearchIndexError as exc:
+        raise VaultError(f"{exc}. The vault was not changed.") from None
     docs = config.docs
     with sync_lock(layout.lock_path):
         say(f"Fetching branch {layout.branch} of {layout.repo} ...")
@@ -397,6 +394,10 @@ def sync_vault(
             links_left=summary.links_left,
         )
         write_manifest(layout.manifest_path, manifest)
+        try:
+            summary.index = update_docs_index(config, clock=clock, progress=say)
+        except SearchIndexError as exc:
+            summary.index_error = str(exc)
     return summary
 
 

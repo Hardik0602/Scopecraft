@@ -1,0 +1,164 @@
+# M4 answer-quality check (decisions.md, "Answer quality with search_vault"; plan step 9).
+#
+# Each question is answered by the local model in a small tool loop against the real
+# docs index, once per way of delivering search results (scripts/eval_answers.py).
+# `expect` and `avoid` are quick signals only: each `expect` entry is a list of
+# alternatives, one of which a correct answer contains; `avoid` lists names that do
+# not exist in the docs and were invented in earlier runs (A1, A10, M3 check).
+# The real grade (correct / partial / wrong) is given by reading each answer against
+# the docs, as in A1. Names such as x_acme_widget are synthetic.
+#
+# `search` is the query the script runs as the first `search_vault` call (Gemma in
+# LM Studio would not search on its own, and LM Studio does not enforce tool_choice;
+# M4 notes). The queries were written from each question's wording, not from the
+# expected answer names, and are the same for every variant.
+
+questions:
+  - id: a01
+    topic: GlideAjax from a client script
+    search: GlideAjax client script call script include
+    question: >-
+      How do I call a server-side script include from a client script with GlideAjax in my
+      scoped app x_acme_widget? Show both the client script and the script include.
+    expect:
+      - [AbstractAjaxProcessor]
+      - [getXMLAnswer]
+      - [sysparm_name]
+      - [getParameter]
+    avoid: [AbstractAjaxWorkflow, AbstractAjaxv2, isDonated]
+
+  - id: a02
+    topic: Scripted REST resource with a path parameter
+    search: Scripted REST API resource path parameter
+    question: >-
+      Write a Scripted REST API resource script that returns the x_acme_widget_order record
+      whose number is given as the path parameter {number}, and returns 404 when it is not
+      found.
+    expect:
+      - [pathParams]
+      - [setStatus]
+      - ["(request, response)"]
+    avoid: [request.params.number, response.success]
+
+  - id: a03
+    topic: GlideAggregate count by group
+    search: GlideAggregate count group by field
+    question: >-
+      In a server script, count the x_acme_widget_order records per value of u_acme_priority,
+      using GlideAggregate rather than looping over GlideRecord.
+    expect:
+      - [GlideAggregate]
+      - [addAggregate]
+      - [groupBy]
+      - [getAggregate]
+    avoid: [getRowCount]
+
+  - id: a04
+    topic: ACL script
+    search: ACL script group member read access
+    question: >-
+      Write the script for a read ACL on x_acme_widget_order that allows access only to
+      members of the group "Acme Widget Managers".
+    expect:
+      - [answer]
+      - [isMemberOf]
+    avoid: [gs.isMemberOf, "return true"]
+
+  - id: a05
+    topic: Before business rule without recursion
+    search: before business rule set field value
+    question: >-
+      I need a business rule on x_acme_widget_order that sets u_acme_priority to 1 when the
+      short description starts with "URGENT". When should it run, and what is the script?
+      It must not cause recursive updates.
+    expect:
+      - [before, Before]
+      - [setValue, "current.u_acme_priority"]
+    avoid: ["current.update()"]
+
+  - id: a06
+    topic: onChange client script
+    search: onChange client script set field value message
+    question: >-
+      Write an onChange client script for x_acme_widget_order that clears u_acme_cost_center
+      and shows a field message when u_acme_priority changes to 1, and does nothing while the
+      form is loading.
+    expect:
+      - [isLoading]
+      - [g_form.setValue, g_form.clearValue]
+      - [showFieldMsg]
+    avoid: [current.]
+
+  - id: a07
+    topic: GlideDateTime arithmetic
+    search: GlideDateTime add days
+    question: >-
+      In a server script, take the opened_at value of an x_acme_widget_order record and
+      compute a date three days later with GlideDateTime.
+    expect:
+      - [GlideDateTime]
+      - [addDaysLocalTime, addDaysUTC]
+    avoid: [addBusinessDays, subtractDays]
+
+  - id: a08
+    topic: UI Action with client and server code
+    search: UI Action client and server script confirm
+    question: >-
+      Write a UI Action for x_acme_widget_order that asks the user to confirm in the browser
+      and then runs server-side code to set the state to closed. It needs both client and
+      server parts.
+    expect:
+      - [gsftSubmit]
+      - ["typeof window"]
+    avoid: [addWorkNote]
+
+  # Harder questions added for the second M4 rerun: areas where M0 (A1, A10) showed
+  # models inventing APIs. The expected names were checked in the brazil docs.
+
+  - id: a09
+    topic: Transform script that skips a row
+    search: transform map script skip source row
+    question: >-
+      In an import set transform map that loads x_acme_widget_order, write an onBefore
+      transform script that skips the row when the source field u_acme_cost_center is empty.
+    expect:
+      - [ignore = true, ignore=true]
+      - [source.]
+    avoid: [skip = true, setAbortAction]
+
+  - id: a10
+    topic: Business days with a schedule
+    search: schedule business days add duration
+    question: >-
+      In a server script, compute the date and time that is three business days after now,
+      using the "Acme Business Hours" schedule (cmn_schedule) of my app x_acme_widget.
+    expect:
+      - [GlideSchedule]
+      - [GlideDuration]
+      - [".add("]
+    avoid: [addBusinessDays, getBusinessDaysCount, addBusinessDuration]
+
+  - id: a11
+    topic: Flow Designer action script step
+    search: custom action script step input output variables
+    question: >-
+      Write the script step of a custom Flow Designer action in x_acme_widget that takes an
+      input order_number and sets an output priority, looked up from the u_acme_priority
+      field of the matching x_acme_widget_order record.
+    expect:
+      - ["(inputs, outputs)"]
+      - [outputs.]
+      - [inputs.]
+    avoid: [action.input, action.output]
+
+  - id: a12
+    topic: Custom event and script action
+    search: register event business rule script action parameter
+    question: >-
+      When an x_acme_widget_order record is closed, I want to fire a custom event
+      x_acme_widget.order.closed with the order number, and handle it in a Script Action that
+      logs the number. Show the business rule code and the Script Action script.
+    expect:
+      - [gs.eventQueue]
+      - [event.parm1]
+    avoid: [gs.fireEvent, gs.queueEvent, event.param1]

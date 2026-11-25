@@ -113,11 +113,11 @@ The documentation lives in a folder per release and is managed by the sync comma
 2. Download the local model named in `local.model` (default Gemma 4 26B A4B; Qwen2.5 Coder 14B if memory is tight) in LM Studio, load it with a context length of at least `local.maxContextTokens` (default 16384), and start its local server.
 3. Create the config file (`~/.scopecraft/config.yaml`) and set `instance.release`.
 4. If using a cloud model, create an API key (for Groq, at console.groq.com/keys), store it in the Keychain or load it only in the terminal where the proxy runs (not in your shell profile), and put the variable's name in the config.
-5. Run `scopecraft vault sync` to build the documentation vault for your release, then open that folder as a vault in Obsidian.
-6. Start the proxy with `scopecraft proxy start`.
+5. Run `scopecraft vault sync` to build the documentation vault and its search index for your release, then open that folder as a vault in Obsidian.
+6. Start the proxy with `scopecraft proxy start` in its own terminal; it runs until Ctrl-C, listens only on 127.0.0.1 by default, and prints one metadata-only line per request.
 7. Point OpenCode at the proxy (it is the agent's only model provider).
 
-**Per project:** run `scopecraft init` in the project folder and answer its questions (confidential or not, cloud allowed or not, app scope, release). It saves them in `.scopecraft/project.json`, copies the instruction file `AGENTS.md` into the project, and prints the OpenCode provider entry for this project. Then open the folder in OpenChamber or OpenCode.
+**Per project:** run `scopecraft init` in the project folder and answer its questions (confidential or not, cloud allowed or not, app scope, release). It saves them in `.scopecraft/project.json`, copies the instruction file `AGENTS.md` into the project, and prints the OpenCode provider entry for this project. The project's OpenCode config also registers the documentation search tool (`scopecraft mcp serve`). Then open the folder in OpenChamber or OpenCode.
 
 **Where things live:** global settings in `~/.scopecraft/` (config, redaction profile, docs cache, search index); the Obsidian vault at `~/Obsidian/ServiceNowVault` by default (official docs per release, your `custom/` notes, and project mind maps under `projects/`); per-project files in each project's `.scopecraft/` folder (project settings, decision log, redaction map); API keys only in the Keychain or an environment variable set where the proxy runs. Nothing needs a system folder.
 
@@ -152,7 +152,7 @@ The documentation lives in a folder per release and is managed by the sync comma
 * Recording decisions in the project history depends on the assistant following its instructions, so check that entries appear.
 * All generated code must be reviewed and tested in a non-production instance before use.
 * The free cloud plan (Groq) has tight limits: about 30 requests and 8,000 tokens a minute and 200,000 tokens a day, which is roughly one large request a minute and a few dozen a day; large requests may not fit at all. Groq's terms say it does not train on your prompts and keeps nothing by default except abuse and reliability logs for up to 30 days, with data processed in the US. Check that each client's contract allows sending redacted code to a third party, and keep sensitive projects local-only.
-* A very large vault can make Obsidian slow to open and index. How large the documentation is has not been checked yet; the likely fix is keeping only the release you use in the vault.
+* A very large vault can make Obsidian slow to open and index. One release is about 52,800 notes (397 MB for brazil), which Obsidian indexed in under 2 minutes in testing; keep only the release you use in the vault. The search index for it is about 390 MB, kept outside the vault.
 * The project depends on third-party tools (OpenCode, OpenChamber, LM Studio, Obsidian) that change over time, and on several assumptions not yet validated.
 
 ## 10. Frequently Asked Questions
@@ -171,7 +171,7 @@ The documentation lives in a folder per release and is managed by the sync comma
 
 **What happens when my instance upgrades?** Change the release in the config and re-run the vault command. The new release's vault is built next to the old one.
 
-**How do I change the release, or add or remove knowledge?** Release: edit `instance.release` in `~/.scopecraft/config.yaml`, then run `scopecraft vault sync`. Your own notes: add or delete markdown files in the vault's `custom/` folder, then run `scopecraft vault reindex`. Leave parts of the official docs out: set `docs.exclude` in the config, then run `scopecraft vault sync`. Do not hand-edit files in the release folders; the sync owns them and can overwrite changes. A project can pin its own release with `snRelease` in `.scopecraft/project.json`; null means it follows the global config.
+**How do I change the release, or add or remove knowledge?** Release: edit `instance.release` in `~/.scopecraft/config.yaml`, then run `scopecraft vault sync`. Your own notes: add or delete markdown files in the vault's `custom/` folder, then run `scopecraft vault reindex`; search results label them as your own notes, never as official documentation. To see what the assistant will find, run `scopecraft vault search "<words>"`. Leave parts of the official docs out: set `docs.exclude` in the config, then run `scopecraft vault sync`. Do not hand-edit files in the release folders; the sync owns them and can overwrite changes. A project can pin its own release with `snRelease` in `.scopecraft/project.json`; null means it follows the global config.
 
 **Does it connect to my ServiceNow instance?** Not in the first version. Direct instance integration is a later phase and will require human approval for any write.
 

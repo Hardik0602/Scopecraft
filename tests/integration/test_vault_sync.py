@@ -14,8 +14,11 @@ import pytest
 
 from docs_fixture import MISSING_REPO_URL, DocsRepo, link, use_fixture_repo
 from scopecraft.config.models import GlobalConfig
+from scopecraft.vault import sync as sync_module
 from scopecraft.vault.convert import read_front_matter, render_note
+from scopecraft.vault.index import SearchIndexError, locate
 from scopecraft.vault.layout import VaultError
+from scopecraft.vault.search import search
 from scopecraft.vault.sync import SyncSummary, sync_vault
 
 T0 = datetime(2026, 11, 24, 10, 0, 0, tzinfo=UTC)
@@ -53,6 +56,8 @@ def make_config(tmp_path: Path, **docs: Any) -> GlobalConfig:
     }
     if "mindmap" in data["docs"]:
         data["mindmap"] = {"outputDir": data["docs"].pop("mindmap")}
+    if "search" in data["docs"]:
+        data["search"] = data["docs"].pop("search")
     return GlobalConfig.model_validate(data)
 
 
@@ -537,3 +542,140 @@ def test_upstream_readme_wins(docs_repo: DocsRepo, tmp_path: Path, clock: Clock)
     summary = run(make_config(tmp_path), clock)
     assert any("own top-level README.md" in n for n in summary.notices)
     assert note(tmp_path / "vault", "README.md").endswith("# Upstream readme\n")
+
+
+# --- search index (guide 7.1 step 8) ------------------------------------------------
+
+
+def found(config: GlobalConfig, query: str) -> list[str]:
+    return [hit.path for hit in search(config, query, k=10).hits]
+
+
+def test_first_sync_builds_the_search_index(
+    docs_repo: DocsRepo, tmp_path: Path, clock: Clock
+) -> None:
+    config = make_config(tmp_path)
+    summary = run(config, clock)
+    assert summary.index_error == ""
+    assert summary.index is not None
+    assert summary.index.rebuilt
+    assert summary.index.docs_notes == 3
+    assert summary.index.index_path == tmp_path / "home/.scopecraft/index/brazil.sqlite"
+    assert found(config, "incident") == ["brazil/api-reference/glide-record.md"]
+    # A note with only a title is found by it (business-rules mentions x_acme_widget too).
+    assert found(config, "Acme widgets")[0] == "brazil/better-together/acme-widget-overview.md"
+    assert found(config, "legal") == []  # legal/ is not synced, so not indexed
+
+
+def test_noop_resync_leaves_the_index_alone(
+    docs_repo: DocsRepo, tmp_path: Path, clock: Clock
+) -> None:
+    config = make_config(tmp_path)
+    run(config, clock)
+    index_file = locate(config).index_path
+    before = index_file.read_bytes()
+    clock.tick()
+    summary = run(config, clock)
+    assert summary.index is not None
+    assert (summary.index.added, summary.index.updated, summary.index.removed) == (0, 0, 0)
+    assert not summary.index.rebuilt
+    assert found(config, "incident") == ["brazil/api-reference/glide-record.md"]
+    assert len(index_file.read_bytes()) == len(before)
+
+
+def test_upstream_change_updates_only_that_note_in_the_index(
+    docs_repo: DocsRepo, tmp_path: Path, clock: Clock
+) -> None:
+    config = make_config(tmp_path)
+    run(config, clock)
+    docs_repo.write("markdown/build/business-rules.md", "# Business rules\n\nA dugong rule.\n")
+    docs_repo.commit("edit")
+    clock.tick()
+    summary = run(config, clock)
+    assert summary.index is not None
+    assert not summary.index.rebuilt
+    assert (summary.index.added, summary.index.updated, summary.index.removed) == (0, 1, 0)
+    assert found(config, "dugong") == ["brazil/build/business-rules.md"]
+    assert found(config, "x_acme_widget") == []
+
+
+def test_deleted_upstream_file_leaves_the_index(
+    docs_repo: DocsRepo, tmp_path: Path, clock: Clock
+) -> None:
+    config = make_config(tmp_path)
+    run(config, clock)
+    docs_repo.delete("markdown/api-reference/glide-record.md")
+    docs_repo.commit("delete")
+    clock.tick()
+    summary = run(config, clock)
+    assert summary.index is not None
+    assert (summary.index.removed, summary.index.updated) == (1, 1)
+    assert found(config, "incident") == []
+
+
+def test_release_change_builds_a_separate_index(
+    docs_repo: DocsRepo, tmp_path: Path, clock: Clock
+) -> None:
+    docs_repo.checkout("zurich", new=True)
+    docs_repo.write("markdown/api-reference/zurich-only.md", "# Zurich quokka\n")
+    docs_repo.commit("zurich")
+    brazil = make_config(tmp_path)
+    zurich = make_config(tmp_path, release="zurich")
+    run(brazil, clock)
+    summary = run(zurich, clock)
+    assert summary.index is not None and summary.index.rebuilt
+    assert locate(brazil).index_path.is_file()
+    assert locate(zurich).index_path.is_file()
+    assert found(zurich, "quokka") == ["zurich/api-reference/zurich-only.md"]
+    assert found(brazil, "quokka") == []
+    assert all(path.startswith("zurich/") for path in found(zurich, "GlideRecord incident"))
+
+
+def test_index_failure_leaves_the_vault_synced(
+    docs_repo: DocsRepo, tmp_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = make_config(tmp_path)
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise SearchIndexError("the disk is full")
+
+    monkeypatch.setattr(sync_module, "update_docs_index", broken)
+    summary = run(config, clock)
+    assert summary.index is None
+    assert summary.index_error == "the disk is full"
+    assert summary.added == 3
+    assert (tmp_path / "vault/brazil/.sync-manifest.json").is_file()
+    assert (tmp_path / "vault/brazil/build/business-rules.md").is_file()
+
+
+def test_the_next_sync_catches_a_stale_index_up(
+    docs_repo: DocsRepo, tmp_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = make_config(tmp_path)
+    run(config, clock)
+    docs_repo.write("markdown/build/business-rules.md", "# Business rules\n\nA dugong rule.\n")
+    docs_repo.commit("edit")
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise SearchIndexError("the disk is full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync_module, "update_docs_index", broken)
+        assert run(config, clock).index_error == "the disk is full"
+    assert found(config, "dugong") == []
+
+    summary = run(config, clock)  # no upstream change, but the index is behind the vault
+    assert summary.updated == 0
+    assert summary.index is not None
+    assert summary.index.updated == 1
+    assert found(config, "dugong") == ["brazil/build/business-rules.md"]
+
+
+def test_index_inside_the_vault_is_refused_before_any_work(
+    docs_repo: DocsRepo, tmp_path: Path, clock: Clock
+) -> None:
+    config = make_config(tmp_path, search={"indexPath": str(tmp_path / "vault" / ".index")})
+    with pytest.raises(VaultError, match=r"is inside the vault .*The vault was not changed"):
+        run(config, clock)
+    assert not (tmp_path / "vault").exists()
+    assert not (tmp_path / "cache").exists()

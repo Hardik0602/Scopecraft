@@ -55,6 +55,12 @@ _KEY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 # '/' is left out on purpose so file paths (e.g. /private/var/.../T/x) never match.
 _GENERIC_TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-+=]{32,}$")
 
+#: Chat request fields `local.requestDefaults` may not set: the proxy chooses the model,
+#: and the conversation, tools and streaming mode belong to the agent.
+RESERVED_REQUEST_FIELDS = frozenset(
+    {"model", "messages", "stream", "stream_options", "tools", "tool_choice", "functions"}
+)
+
 #: Fields allowed to hold a literal token (still checked for cloud key shapes).
 _LITERAL_TOKEN_FIELDS = frozenset({"proxy.localToken"})
 
@@ -120,6 +126,20 @@ def _check_name(value: str, what: str) -> str:
             "and start with a letter or digit"
         )
     return value
+
+
+def is_project_id(value: str) -> bool:
+    """True if `value` has the `projectId` shape (lowercase letters, digits, '-')."""
+    return _PROJECT_ID_RE.fullmatch(value) is not None
+
+
+def check_release_name(value: str) -> str:
+    """Validate a release name given outside the config (e.g. `--release`).
+
+    Release names become folder and file names, so they follow the same rule as
+    `instance.release`. Raises ValueError with a ready-to-print message.
+    """
+    return _check_name(value, "release")
 
 
 class ConfigModel(BaseModel):
@@ -200,15 +220,55 @@ class DocsConfig(ConfigModel):
         return value
 
 
+class SearchConfig(ConfigModel):
+    """The docs search index (guide 7.2): where it lives and how much one search returns."""
+
+    index_path: str = Field(default="~/.scopecraft/index", min_length=1)
+    top_k: int = Field(default=5, ge=1, le=10)
+    max_result_chars: int = Field(default=2000, ge=200, le=20000)
+
+
+class TextBlock(ConfigModel):
+    """A marked block of text, from `start` through `end` (both included)."""
+
+    start: str = Field(min_length=1, max_length=64)
+    end: str = Field(min_length=1, max_length=64)
+
+
+def _default_strip_blocks() -> list[TextBlock]:
+    # Gemma 4 in LM Studio sometimes streams an (empty) thinking block as plain
+    # content after a tool result: `<|channel>thought\n<channel|>` (M4, 2026-11-25).
+    return [TextBlock(start="<|channel>", end="<channel|>")]
+
+
 class LocalConfig(ConfigModel):
     endpoint: str = "http://127.0.0.1:1234/v1"
     model: str = Field(default="gemma-4-26b-a4b-it-qat-mlx", min_length=1)
     max_context_tokens: int = Field(default=16384, ge=1024)
+    # How long the proxy waits for LM Studio on one request (connect, and each read).
+    request_timeout_seconds: int = Field(default=300, ge=1, le=3600)
+    # Request fields the proxy adds to every local request that does not set them itself,
+    # e.g. {"reasoning_effort": "none"} for hybrid models that think by default.
+    request_defaults: dict[str, Any] = Field(default_factory=dict)
+    # Blocks removed from the very start of a local model's answer, e.g. thinking
+    # markers the server did not separate out. Only a block at the start is removed.
+    strip_leading_blocks: list[TextBlock] = Field(default_factory=_default_strip_blocks)
 
     @field_validator("endpoint")
     @classmethod
     def _endpoint(cls, value: str) -> str:
         return _check_http_url(value, require_https=False)
+
+    @field_validator("request_defaults")
+    @classmethod
+    def _request_defaults(cls, value: dict[str, Any]) -> dict[str, Any]:
+        reserved = sorted(set(value) & RESERVED_REQUEST_FIELDS)
+        if reserved:
+            raise ValueError(
+                f"{', '.join(reserved)} cannot be set here; the proxy or the agent controls "
+                "these fields"
+            )
+        return value
 
 
 class ProxyConfig(ConfigModel):
@@ -329,6 +389,7 @@ class GlobalConfig(ConfigModel):
 
     instance: InstanceConfig = Field(default_factory=InstanceConfig)
     docs: DocsConfig = Field(default_factory=DocsConfig)
+    search: SearchConfig = Field(default_factory=SearchConfig)
     local: LocalConfig = Field(default_factory=LocalConfig)
     proxy: ProxyConfig = Field(default_factory=ProxyConfig)
     cloud: CloudConfig = Field(default_factory=CloudConfig)
@@ -370,7 +431,7 @@ class ProjectConfig(ConfigModel):
     @field_validator("project_id")
     @classmethod
     def _project_id(cls, value: str) -> str:
-        if not _PROJECT_ID_RE.match(value):
+        if not is_project_id(value):
             raise ValueError(
                 "must be 3 to 64 lowercase letters, digits or '-', starting with a letter or digit"
             )

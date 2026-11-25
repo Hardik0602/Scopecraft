@@ -200,6 +200,21 @@ def _valid_keys(model: type[BaseModel], loc: list[str]) -> list[str]:
 # --- project config ----------------------------------------------------------------
 
 
+#: Why a project could not be identified, as short codes that are safe to log.
+#: Every code is also in the logger's `reason` vocabulary (util/logging.py).
+REASON_CODES = frozenset(
+    {
+        "no_project_id",  # the request named no project
+        "invalid_project_id",  # the id does not have the projectId shape
+        "registry_unusable",  # ~/.scopecraft/projects.json cannot be read
+        "unknown_project",  # the id is not in the registry
+        "project_missing",  # the folder or its project.json is gone
+        "project_invalid",  # project.json cannot be read or is invalid
+        "project_id_mismatch",  # project.json names another projectId
+    }
+)
+
+
 @dataclass(frozen=True)
 class ProjectContext:
     """A project as seen by scopecraft.
@@ -213,6 +228,8 @@ class ProjectContext:
     config: ProjectConfig | None
     reason: str = ""
     problems: tuple[Problem, ...] = ()
+    # Short code for `reason` that is safe to log (no paths or ids); see REASON_CODES.
+    code: str = ""
 
     @property
     def identified(self) -> bool:
@@ -236,9 +253,16 @@ class ProjectContext:
 
     @classmethod
     def unidentified(
-        cls, reason: str, root: Path | None = None, problems: tuple[Problem, ...] = ()
+        cls,
+        reason: str,
+        root: Path | None = None,
+        problems: tuple[Problem, ...] = (),
+        *,
+        code: str,
     ) -> ProjectContext:
-        return cls(root=root, config=None, reason=reason, problems=problems)
+        if code not in REASON_CODES:
+            raise ValueError(f"unknown project reason code {code!r}")
+        return cls(root=root, config=None, reason=reason, problems=problems, code=code)
 
 
 def load_project(project_dir: str | os.PathLike[str]) -> ProjectContext:
@@ -246,20 +270,26 @@ def load_project(project_dir: str | os.PathLike[str]) -> ProjectContext:
     root = paths.expand(project_dir)
     source = paths.project_file(root)
     if not root.is_dir():
-        return ProjectContext.unidentified(f"project folder {root} does not exist", root)
+        return ProjectContext.unidentified(
+            f"project folder {root} does not exist", root, code="project_missing"
+        )
     try:
         text = source.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return ProjectContext.unidentified(f"{source} not found", root)
+        return ProjectContext.unidentified(f"{source} not found", root, code="project_missing")
     except (OSError, UnicodeDecodeError) as exc:
-        return ProjectContext.unidentified(f"cannot read {source} ({exc.__class__.__name__})", root)
+        return ProjectContext.unidentified(
+            f"cannot read {source} ({exc.__class__.__name__})", root, code="project_invalid"
+        )
     try:
         config = ProjectConfig.model_validate_json(text)
     except ValidationError as exc:
         problems = tuple(problems_from_validation(exc, ProjectConfig))
         if any(err["type"] == "json_invalid" for err in exc.errors()):
             problems = (Problem("", "not valid JSON", "check the file's syntax"),)
-        return ProjectContext.unidentified(f"{source} is invalid", root, problems)
+        return ProjectContext.unidentified(
+            f"{source} is invalid", root, problems, code="project_invalid"
+        )
     return ProjectContext(root=root, config=config)
 
 
@@ -289,14 +319,19 @@ class EffectiveConfig:
         return self.project.is_confidential
 
 
+def effective_release(global_config: GlobalConfig, project: ProjectContext) -> str:
+    """The project's `snRelease`, or `instance.release` when it is null or unidentified."""
+    if project.identified and project.config is not None and project.config.sn_release:
+        return project.config.sn_release
+    return global_config.instance.release
+
+
 def effective_config(global_config: GlobalConfig, project: ProjectContext) -> EffectiveConfig:
     """Merge global and project settings (project wins; nulls inherit)."""
     vault_path = paths.expand(global_config.docs.vault_path)
     project_cfg = project.config if project.identified else None
 
-    release = global_config.instance.release
-    if project_cfg is not None and project_cfg.sn_release is not None:
-        release = project_cfg.sn_release
+    release = effective_release(global_config, project)
 
     profile_setting = global_config.redaction.default_profile
     if project_cfg is not None and project_cfg.redaction_profile_path is not None:

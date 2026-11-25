@@ -22,6 +22,9 @@ PROJECT_FILE_NAME = "project.json"
 #: Seconds to wait for `git` when asking whether a path is inside a working tree.
 GIT_TIMEOUT_SECONDS = 5
 
+#: File suffix of a search index; one index per release in `search.indexPath`.
+INDEX_FILE_SUFFIX = ".sqlite"
+
 
 def expand(path: str | os.PathLike[str]) -> Path:
     """Expand `~` and environment variables and return an absolute path.
@@ -53,6 +56,14 @@ def registry_path() -> Path:
 def project_file(project_dir: str | os.PathLike[str]) -> Path:
     """Return `<project_dir>/.scopecraft/project.json`."""
     return expand(project_dir) / PROJECT_DIR_NAME / PROJECT_FILE_NAME
+
+
+def index_file(index_dir: str | os.PathLike[str], release: str) -> Path:
+    """Return the search index file for `release`: `<index_dir>/<release>.sqlite`.
+
+    `release` must already be a validated release name (no '/' or '..').
+    """
+    return expand(index_dir) / f"{release}{INDEX_FILE_SUFFIX}"
 
 
 def is_within(path: str | os.PathLike[str], root: str | os.PathLike[str]) -> bool:

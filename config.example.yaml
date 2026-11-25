@@ -18,14 +18,24 @@ docs:
   exclude: []                 # globs relative to the release folder, left out of the vault and index; `**` = any folders, e.g. ["better-together/**"]
   syncWarnAfterDays: 31       # `scopecraft doctor` warns when the last `vault sync` is older than this
 
+search:
+  indexPath: ~/.scopecraft/index   # search index, one <release>.sqlite file per release; must be outside the vault and docs.clonePath
+  topK: 5                     # results one search returns (1 to 10)
+  maxResultChars: 2000        # cap on the text one search returns, so the local model's context stays small (200 to 20000)
+
 local:
   endpoint: http://127.0.0.1:1234/v1      # LM Studio server
   model: gemma-4-26b-a4b-it-qat-mlx      # chosen in M0 (D4); needs ~15 GB. Lighter fallback: qwen2.5-coder-14b-instruct-mlx
   maxContextTokens: 16384                 # OpenCode's trimmed base prompt is ~3K tokens (M0, A13/D3); load the model in LM Studio with at least this context
+  requestTimeoutSeconds: 300              # how long the proxy waits for LM Studio on one request (1 to 3600)
+  requestDefaults: {}                     # fields added to every local request that does not set them, e.g. {reasoning_effort: none} for models that think by default
+  stripLeadingBlocks:                     # removed from the very start of a local answer (Gemma 4 streams this thinking block after tool results; M4)
+    - start: "<|channel>"
+      end: "<channel|>"
 
 proxy:
   listen: 127.0.0.1:8787
-  localToken: ""              # optional shared token header for local callers
+  localToken: ""              # optional; when set, callers must send it in the X-Scopecraft-Token header (not needed for /health)
 
 cloud:
   enabled: true

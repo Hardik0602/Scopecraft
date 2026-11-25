@@ -75,11 +75,14 @@ servicenow-assist/
 │   │   ├── layout.py               # vault paths, protected folders, traversal guards, docs.exclude globs
 │   │   ├── convert.py              # markdown -> vault note with front matter, link rewrite
 │   │   ├── manifest.py             # .sync-manifest.json per release folder
-│   │   └── index.py                # SQLite FTS5 build/query (M3)
+│   │   ├── chunk.py                # split a note into heading chunks for the index (M3)
+│   │   ├── index.py                # SQLite FTS5 index: location, full build, incremental docs update (M3)
+│   │   └── search.py               # query the index, de-duplicate, format results for the agent (M3)
 │   ├── proxy/
 │   │   ├── app.py                  # FastAPI app: /p/<projectId>/v1/..., /v1/..., /health, /approve
 │   │   ├── router.py               # routing rules -> local | cloud
 │   │   ├── upstream.py             # local and cloud clients (streaming)
+│   │   ├── filters.py              # strip a leading thinking block from local answers (M4)
 │   │   └── approval.py             # pending-approval queue, terminal prompt, local web page
 │   ├── redaction/
 │   │   ├── engine.py               # detect + replace + restore
@@ -93,15 +96,19 @@ servicenow-assist/
 │   │       ├── base.py             # shared graph model built from state
 │   │       └── canvas.py           # Obsidian Canvas renderer (the only format)
 │   ├── mcp/
-│   │   └── server.py               # search_vault tool for OpenCode
+│   │   └── server.py               # `scopecraft mcp serve`: stdio MCP server with the search_vault tool
 │   └── util/
 │       ├── paths.py
 │       ├── fsutil.py               # atomic file writes
-│       └── logging.py              # redacting logger
+│       ├── timeutil.py             # UTC timestamps in one format
+│       └── logging.py              # metadata-only event logger (whitelisted fields)
+├── scripts/
+│   ├── eval_retrieval.py           # M3 retrieval test on a real vault (`make eval-retrieval`)
+│   └── eval_answers.py             # M4 answer-quality test against LM Studio (`make eval-answers`)
 ├── tests/
 │   ├── unit/ …
 │   ├── integration/ …
-│   └── fixtures/                   # synthetic only
+│   └── fixtures/                   # synthetic only, plus retrieval/questions.yaml (M3 question set)
 └── docs/
     ├── DEVELOPMENT_GUIDE.md        # this file
     ├── PROJECT_OVERVIEW.md
@@ -200,13 +207,22 @@ docs:
   customDir: custom           # your own notes: <vaultPath>/<customDir>/ ; sync never touches it, the index includes it
   exclude: []                 # globs relative to the release folder, left out of the vault and index; `**` = any folders, e.g. ["better-together/**"]
   syncWarnAfterDays: 31       # `scopecraft doctor` warns when the last `vault sync` is older than this
+search:
+  indexPath: ~/.scopecraft/index   # SQLite FTS5 index, one <release>.sqlite per release; never inside the vault or the docs clone
+  topK: 5                     # results one search returns, 1 to 10 (also the most `search_vault` returns)
+  maxResultChars: 2000        # cap on the text one search returns (200 to 20000), so the local model's context stays small
 local:
   endpoint: http://127.0.0.1:1234/v1      # LM Studio server
   model: gemma-4-26b-a4b-it-qat-mlx    # D4; fallback qwen2.5-coder-14b-instruct-mlx if memory is tight
   maxContextTokens: 16384     # LM Studio must load the model with at least this context length
+  requestTimeoutSeconds: 300  # how long the proxy waits for LM Studio on one request (1 to 3600)
+  requestDefaults: {}         # fields added to every local request that does not set them (e.g. reasoning_effort: none); model, messages, stream, tools cannot be set here
+  stripLeadingBlocks:                     # removed from the very start of a local answer (Gemma 4 streams this thinking block after tool results; M4)
+    - start: "<|channel>"
+      end: "<channel|>"
 proxy:
   listen: 127.0.0.1:8787
-  localToken: ""              # optional shared token header for local callers
+  localToken: ""              # optional; when set, callers must send it in the X-Scopecraft-Token header (not needed for /health)
 cloud:
   enabled: true
   provider: groq                    # OpenAI-compatible hosted API (see 7.4a; D5)
@@ -257,7 +273,7 @@ mindmap:
 The proxy is one process shared by every project, but `allowCloud`, `isConfidential`, the redaction profile and the redaction map are per project. So every request must say which project it belongs to.
 
 * `scopecraft init` assigns a random `projectId` (a short slug), writes it to `project.json`, and registers `projectId -> absolute project path` in `~/.scopecraft/projects.json`.
-* The project's OpenCode provider points at a project URL: `http://127.0.0.1:8787/p/<projectId>/v1`. `scopecraft init` prints the provider entry (and may offer to write it into the project's `opencode.json`). **[VALIDATE]** (A14) that OpenCode accepts a per-project provider base URL; if not, use a custom header set per project, and record the choice in `docs/decisions.md`.
+* The project's OpenCode provider points at a project URL: `http://127.0.0.1:8787/p/<projectId>/v1`. `scopecraft init` prints the provider entry (and may offer to write it into the project's `opencode.json`). Validated in M0 (A14) and used by the M4 proxy (Q2 decided, D12).
 * For each request the proxy resolves `projectId` through the registry and loads that project's `project.json`.
 * **Fail closed:** a request with no project id, an unknown id, a missing or unreadable `project.json`, or a project path that no longer exists is treated as `isConfidential: true, allowCloud: false`. It may be served locally; it can never reach the cloud. The proxy logs the reason (without content).
 
@@ -267,6 +283,7 @@ The proxy is one process shared by every project, but `allowCloud`, `isConfident
 * `proxy.listen` must bind to loopback (`127.0.0.1` or `::1`, written `[::1]:8787`) unless the user passes an explicit `--allow-non-loopback` flag.
 * `cloud.baseUrl` and `docs.repo` must be `https://`; no URL in the config may contain a user name or password. `cloud.failClosed` must be `true`; `false` is rejected.
 * Expand `~` and resolve paths; refuse paths that escape expected roots when writing the vault.
+* `search.indexPath` must not be inside `docs.vaultPath` or `docs.clonePath`. Every index command checks this, and `vault sync` refuses to start, before any git or vault work, when it is wrong.
 * `cloud.approvalTimeoutSeconds` must be a positive integer; a missing value defaults to 120, and an invalid one is a config error, so nothing runs with it.
 * A missing or invalid `project.json` never raises cloud permissions: it is treated as confidential with cloud blocked. Keys missing from a valid `project.json` take the safe defaults (`isConfidential: true`, `allowCloud: false`).
 * Warn if `redaction.defaultProfile` or a project's `redactionProfilePath` resolves inside a git working tree.
@@ -296,8 +313,8 @@ The proxy is one process shared by every project, but `allowCloud`, `isConfident
    Keep the body unchanged except for two things so the notes work well in Obsidian: (a) convert absolute `raw.githubusercontent.com/ServiceNow/ServiceNowDocs/<branch>/markdown/...` links that point at a file present in the vault into relative links, so clicking them opens the note in Obsidian (leave every other link as it is, including links to another release's branch, D10; format validated in A8); the owner and repo name come from `docs.repo`, and a non-GitHub `docs.repo` leaves links unchanged; (b) copy `llms.txt` to `<vaultPath>/<release>/llms.txt`.
 6. Remove notes whose source files no longer exist. Never delete outside `<vaultPath>/<release>/`, and never write or delete anything under `<vaultPath>/<docs.customDir>/` (the user's own notes), `<vaultPath>/projects/`, `<vaultPath>/.obsidian/`, or `mindmap.outputDir`; those belong to the user and to the mind map writer. Reject any source path containing `..` or an absolute path.
 7. Write `<vaultPath>/<release>/.sync-manifest.json` last (note hashes, commit, counts, skipped-empty list, `syncedAt` = last time a note changed, `checkedAt` = last successful run). Without a usable manifest, step 6 deletes only `.md` notes whose front matter shows the sync wrote them.
-8. Update the FTS index (7.2) for changed notes only (M3).
-9. Print a summary: added, updated, removed, skipped-empty, commit.
+8. Update the search index (7.2) for the docs notes that changed: notes whose size or modification time differ from the index are read again, notes that are gone are removed, and with no usable index a full one is built. A failure here leaves the vault synced; the command prints the reason and exits 1, and the next sync or `scopecraft vault reindex` catches the index up. Custom notes are refreshed only by `vault reindex`.
+9. Print a summary: added, updated, removed, skipped-empty, commit, and the index update.
 
 **Incrementality:** use the manifest content hashes, not `git diff`, because shallow clones lack history.
 **Idempotence:** running the command twice with no upstream changes changes no note; only the manifest's `checkedAt` is updated.
@@ -309,15 +326,16 @@ The proxy is one process shared by every project, but `allowCloud`, `isConfident
 **Failure handling:** all git work happens before the vault is touched, so network or git errors leave the existing vault untouched. Changed notes are written to the hidden staging folder `<vaultPath>/.scopecraft-staging/<release>/` first and moved into place only when all of them were prepared; the manifest is written last, so an interrupted run is finished by the next one (D10).
 **Obsidian size risk:** a very large vault can make Obsidian slow to open and index. **[VALIDATE]** with the real file count in M0 and M2. Mitigations: keep only the active release in the vault, tell the user to exclude other releases under Obsidian's *Files & links > Excluded files*, and never put the SQLite index or manifest-heavy artifacts inside the vault (the manifest is a small dot-file in the release folder, which Obsidian ignores).
 
-### 7.2 Retrieval (`vault/index.py`, `mcp/server.py`)
+### 7.2 Retrieval (`vault/chunk.py`, `vault/index.py`, `vault/search.py`, `mcp/server.py`)
 
-* Markdown files are the stored form; speed comes from the index, not the file format. Do not scan files at question time. Store the SQLite index under `~/.scopecraft/index/`, not inside the Obsidian vault.
-* Chunk notes by markdown heading, keeping the note's front matter fields (release, path) as columns.
-* Store chunks in SQLite FTS5; query with BM25 and return the top-k (default 3 to 5) with path, heading and a short snippet. Cap total returned text so the local model's context stays small.
-* **Custom notes:** index every markdown file under `<vaultPath>/<docs.customDir>/` as well, tagged `source: custom`, with no release tag (they apply to every release unless the note's own front matter sets `release:`). Search results show the source (`docs` or `custom`) so the assistant can tell official documentation from the user's own notes and does not present the latter as official.
-* **Reindex:** the sync updates the index only for files it manages. After the user adds, edits or removes notes by hand (in `custom/`, or after changing `docs.exclude`), `scopecraft vault reindex` rebuilds the index from the files on disk (release folder for the configured release, plus `custom/`). It must be safe to run any time and must not modify any note.
-* Provide `scopecraft vault search "<query>"` for debugging.
-* **Delivery to the agent:** expose an MCP server with a `search_vault` tool that OpenCode can call, which keeps context small and lets the agent decide when to look things up. **[VALIDATE]** OpenCode's MCP configuration. Fallback only if MCP proves unworkable: inject top-k context in the proxy. Document the final choice in `docs/decisions.md`.
+* Markdown files are the stored form; speed comes from the index, not the file format. Do not scan files at question time. There is one SQLite index per release at `<search.indexPath>/<release>.sqlite` (default `~/.scopecraft/index/`), file mode `0600`, never inside the Obsidian vault or the docs clone.
+* Chunk notes by markdown heading (headings inside code blocks are text), with the heading path (`Parameters > name`) and the note title as indexed columns; split very long sections at paragraph breaks. Synced notes carry two front matter blocks (the sync's, then the upstream page's with `title`); read both, index neither. Remove link targets, markdown escapes and HTML formatting tags (many pages write tables as HTML) from the indexed text; keep code blocks as they are.
+* Store chunks in SQLite FTS5 (porter stemming, external content) and rank with BM25, weighting title and heading matches above body matches. Cut a query into words and quote every word, so no query text is read as FTS5 syntax; drop common English words. Return the top `search.topK` (default 5) notes, each note at most once and a section that appears in several notes once, with path, title, heading and a short excerpt. The first line of the results names the vault folder (`docs.vaultPath`, expanded) so the assistant can open a result's note at `<vault folder>/<path>` (`templates/AGENTS.md` asks it to before writing code from a result); a folder name longer than a quarter of `search.maxResultChars` is left out so the results keep their room. Cap the returned text at `search.maxResultChars` (default 2000) by shortening excerpts.
+* **Official docs:** index as `docs` only the notes in `<vaultPath>/<release>/` whose front matter shows the sync wrote them for this release and `docs.repo`, minus `docs.exclude`. Report any other file there; never present it as official documentation.
+* **Custom notes:** index every markdown file under `<vaultPath>/<docs.customDir>/` as well, as `custom`, with no release tag (they apply to every release unless the note's own front matter sets `release:` to a name or a list of names). Label results `official docs` or `the user's own custom note, NOT official documentation`, so the assistant can tell the user's notes from official documentation and does not present them as official.
+* **Updates:** `vault sync` updates the docs part of the index (7.1 step 8). After the user adds, edits or removes notes by hand (in `custom/`), `scopecraft vault reindex [--release R]` rebuilds the index from the files on disk (release folder plus `custom/`) into a new file and renames it into place, so a search never sees a half-built index. It is safe to run any time and never modifies a note. A lock file stops two index writers at once.
+* `scopecraft vault search "<query>" [-k N] [--release R]` prints exactly what `search_vault` returns, plus the time taken, for debugging.
+* **Delivery to the agent:** `scopecraft mcp serve [--project-dir DIR]` is a stdio MCP server (standard library only) with one tool, `search_vault` (`query`, optional `k` up to `search.topK`), registered per project in `opencode.json` (7.9). It searches the project's release (`snRelease`, else `instance.release`) and reads the config again on every call. Problems (no index, invalid config, bad arguments) come back as tool errors the agent can pass on; stdout carries only protocol messages, and nothing it logs contains query text. Validated with OpenCode in M0 (A5) and with the real server in M3; the proxy-injection fallback is not needed.
 * Embeddings are optional and come only after FTS quality is measured. If added, keep the model small and local.
 
 ### 7.3 Proxy (`scopecraft proxy start`)
@@ -327,7 +345,10 @@ The proxy is one process shared by every project, but `allowCloud`, `isConfident
 * Pass through tool/function-calling fields unchanged for local requests; for cloud requests, redact tool call arguments and tool results too.
 * Default route: local (LM Studio). Escalate to cloud per routing rules (7.4) only when effective cloud use is allowed.
 * Never forward the agent's own provider credentials. The proxy holds the cloud key (read from the env var named in config, or the Keychain).
-* Bind to loopback only. Support the optional `proxy.localToken` header check so other local processes cannot use the proxy by accident.
+* Bind to loopback only. Support the optional `proxy.localToken` header check so other local processes cannot use the proxy by accident: when it is set, chat and model requests must send it in the `X-Scopecraft-Token` header (compared in constant time); `/health` does not need it. Reject any request whose `Host` header is not `127.0.0.1`, `localhost`, `::1` or the configured listen host (403), so a web page cannot reach the proxy through DNS rebinding.
+* The proxy chooses the model: it ignores the request's `model` field and sends `local.model` (M6: `cloud.model` on the cloud route); `/v1/models` lists only that model. It fills in `local.requestDefaults` the request leaves out and caps `max_completion_tokens` / `max_tokens` so a chars/4 prompt estimate plus the answer fit in `local.maxContextTokens` (never below 256; a request with no cap gets `max_tokens`). Everything else passes through unchanged; the agent's own headers are never forwarded.
+* Remove a thinking block the local server left in the answer text: when a local answer *starts* with a `local.stripLeadingBlocks` start marker (default Gemma 4's `<|channel>` ... `<channel|>`), the block is dropped from `content`, also when it is split across stream chunks. Text later in an answer is never touched, `reasoning_content` and tool calls pass through, and a block whose end marker never arrives is sent unchanged.
+* Every response carries `X-Scopecraft-Route` (`local` in M4) and `X-Scopecraft-Cloud` (`allowed`, or `blocked; reason=<code>`, e.g. `no_project_id`, `unknown_project`, `allow_cloud_false`, `cloud_disabled`). Errors use the OpenAI shape `{"error": {"message", "type", "code"}}`; a stream that breaks part-way ends with one `data: {"error": ...}` event. Each request writes one metadata-only log line to the proxy's stderr; uvicorn's access log is off.
 * Redacting logger: logs never contain raw prompts, redaction maps or keys. Log metadata only (project id, route chosen, token counts, latency, redaction counts, approval outcome).
 
 ### 7.4 Routing rules (`proxy/router.py`)
@@ -436,12 +457,13 @@ Rules: never send before an explicit approval when the setting is on; the approv
 
 | Command | Purpose |
 |---|---|
-| `scopecraft doctor [--project-dir DIR]` | Check config, LM Studio reachability, proxy status, API key env var present (name only, never print the value), vault freshness, git, optional tools, and the project registry (paths that no longer exist); print fixes; exit 1 on any failure. Built in M1: Python, config, git, LM Studio (`GET /models`, is `local.model` served), key variable, redaction profile, current project (valid, registered), registry. Added in M2: vault freshness (manifest `checkedAt` against `docs.syncWarnAfterDays`). Added later: proxy status (M4), cloud model probes (M6), OpenCode provider check (M7/M8) |
+| `scopecraft doctor [--project-dir DIR]` | Check config, LM Studio reachability, proxy status, API key env var present (name only, never print the value), vault freshness, git, optional tools, and the project registry (paths that no longer exist); print fixes; exit 1 on any failure. Built in M1: Python, config, git, LM Studio (`GET /models`, is `local.model` served), key variable, redaction profile, current project (valid, registered), registry. Added in M2: vault freshness (manifest `checkedAt` against `docs.syncWarnAfterDays`). Added in M3: search index (exists, built for the current settings, docs note count matches the vault). Added in M4: proxy status (`GET /health` on `proxy.listen`: running and the same version as the CLI; not running is a warning). and LM Studio's loaded context (`/api/v0/models`: warn when `local.model` is not loaded or its `loaded_context_length` is below `local.maxContextTokens`; servers without that endpoint are not checked). Added later: cloud model probes (M6), OpenCode provider check (M7/M8) |
 | `scopecraft init` | Ask for the project settings and write `.scopecraft/project.json` with a new `projectId`; register the project in `~/.scopecraft/projects.json`; create the state file; create the mind map in the Obsidian vault (with the cloud-sync warning from 7.7); print (or offer to write) the project's OpenCode config: the provider entry for the project URL (6a) plus the trimmed `policies` and `permissions` from 7.9; offer to copy `templates/AGENTS.md` into the project as `AGENTS.md` if absent; remind about `.gitignore`. Rerunning it on an initialized project shows the current settings and lets the user change them, keeping `projectId` |
-| `scopecraft vault sync` | Build/update vault (7.1) |
-| `scopecraft vault reindex` | Rebuild the search index from files on disk, including `custom/` (7.2) |
-| `scopecraft vault search "<q>"` | Query the index |
-| `scopecraft proxy start` | Run the proxy |
+| `scopecraft vault sync` | Build/update vault and update its search index (7.1) |
+| `scopecraft vault reindex [--release R]` | Rebuild the search index from files on disk, including `custom/` (7.2) |
+| `scopecraft vault search "<q>" [-k N] [--release R]` | Query the index; prints exactly what `search_vault` returns (7.2) |
+| `scopecraft mcp serve [--project-dir DIR]` | Run the `search_vault` MCP server on stdin/stdout; OpenCode starts it (7.2, 7.9) |
+| `scopecraft proxy start [--allow-non-loopback]` | Run the proxy in the foreground until Ctrl-C; prints the listen address and the project URL format, warns if LM Studio does not serve `local.model`, and exits with a clear error if the port is taken (7.3) |
 | `scopecraft state add` | Append a state entry and regenerate the mind map (7.7) |
 | `scopecraft mindmap update` | Regenerate the Obsidian Canvas mind map from the state file |
 | `scopecraft redact-preview <file>` | Show what would be sent to the cloud |
@@ -450,10 +472,10 @@ All commands: clear errors, non-zero exit codes on failure, `--help` text, and n
 
 ### 7.9 Agent integration and setup (OpenCode / OpenChamber)
 
-* Configure OpenCode with a custom OpenAI-compatible provider whose base URL is the project's proxy URL (`http://127.0.0.1:8787/p/<projectId>/v1`, 6a). Validated in M0 with OpenCode v2.3.0 (A2, A14): `providers.<id>` with `package: "@opencode/ai/providers/openai-compatible"`, `settings.baseURL` and `models`, set per project in the project's `opencode.json`. Recheck against current OpenCode docs when OpenCode is upgraded; do not guess.
+* Configure OpenCode with a custom OpenAI-compatible provider whose base URL is the project's proxy URL (`http://127.0.0.1:8787/p/<projectId>/v1`, 6a). Validated in M0 with OpenCode v2.3.0 (A2, A14): `providers.<id>` with `package: "@opencode/ai/providers/openai-compatible"`, `settings.baseURL` and `models`, set per project in the project's `opencode.json`. Give the model `"limit": {"context": <local.maxContextTokens>, "output": 4096}` so OpenCode knows the real window: checked in M4 with OpenCode 2.3.2, which accepted it and then sent `max_completion_tokens: 4096` (whether its context use display and auto-compaction follow 16K is checked in OpenChamber). The model name in the provider entry is free: the proxy always sends `local.model`. Recheck against current OpenCode docs when OpenCode is upgraded; do not guess.
 * **Trim OpenCode's base prompt (A13, D3).** With its defaults OpenCode's first request is about 8.5K tokens. The project config denies what a ServiceNow session does not need: `policies` deny `skill.use` and `websearch.use` for `*`; `permissions` deny `webfetch`, `websearch`, `question`, `skill`, `execute` (Code Mode), `subagent`, the `opencode_*` maintenance tools and, for OpenChamber, its six `openchamber_*` tools (`openchamber`, `openchamber_knowledge`, `openchamber_render`, `openchamber_schedule`, `openchamber_secret`, `openchamber_web`). Measured result: about 3K tokens in the OpenCode TUI and about 4.2K in OpenChamber 2.7.3, with edit, glob, grep, read, shell and write kept. Reference config: `spikes/s2_opencode/proj-trim-oc/opencode.json`.
-* Register the `search_vault` MCP server with OpenCode. Validated in M0 with OpenCode v2.3.0 (A5): `mcp.servers.<name>: {"type": "local", "command": [...]}` in the project's `opencode.json`; the tool appears as `<name>_search_vault` and needs a `permissions` allow (MCP tools default to ask). It adds about 175 prompt tokens.
-* OpenChamber is a UI for OpenCode; it needs no model configuration of its own beyond connecting to the OpenCode server. **[VALIDATE]**
+* Register the `search_vault` MCP server with OpenCode in the project's `opencode.json`: `"mcp": {"servers": {"scopecraft": {"type": "local", "command": ["scopecraft", "mcp", "serve", "--project-dir", "<absolute project path>"]}}}`, plus a `permissions` allow for `scopecraft_search_vault` (MCP tools default to ask). The tool appears as `<server name>_search_vault`. Validated in M0 with OpenCode v2.3.0 and a stub server (A5, about 175 prompt tokens) and in M3 with OpenCode 2.3.2 and `scopecraft mcp serve`. `opencode mcp list` reads only the global config, so it does not list project servers.
+* OpenChamber is a UI for OpenCode; it needs no model configuration of its own beyond connecting to the OpenCode server. Confirmed in M3 (user-run 2026-11-25): a project opened in OpenChamber used the provider, model and `search_vault` MCP server from its `opencode.json`, with nothing set in OpenChamber itself (A5).
 * **Bypass risk (A3, checked in M0 on OpenCode 2.3.2):** by default OpenCode offers free cloud models (`opencode/...`) that need no key, and the `subagent` tool takes a `model` argument. The project's `opencode.json` must therefore deny every provider except the proxy (`policies`: `provider.use` `*` deny, then allow the scopecraft provider) and pin the hidden `title`, `summary` and `compaction` agents and the `general` and `explore` sub-agents to the proxy model. With that, every model call reached the proxy and a sub-agent asking for `opencode/big-pickle` was refused. A global OpenCode config `allow` overrides a project `deny`, so `scopecraft doctor` should check what `opencode models` lists. Redaction depends on the proxy being the only path.
 * Ship `docs/setup.md` with these exact steps, in this order:
   1. Install LM Studio, OpenCode, OpenChamber, Python 3.11+, git, and Obsidian (to browse the docs vault and view mind maps).
@@ -462,8 +484,8 @@ All commands: clear errors, non-zero exit codes on failure, `--help` text, and n
   4. If using the cloud (default provider: Groq, D5), create a key at console.groq.com/keys and store it in the macOS Keychain, or export it as `GROQ_API_KEY` (or another variable name set in `cloud.apiKeyEnv`) only in the terminal where you run the proxy, not in your shell profile. The default model is `openai/gpt-oss-120b`.
   5. Run `scopecraft vault sync`, then open `docs.vaultPath` as a vault in Obsidian.
   6. Run `scopecraft proxy start`.
-  7. Register the vault search tool with OpenCode.
-  8. Per project: `scopecraft init` and answer its questions (they are saved in `.scopecraft/project.json`); add the printed provider entry to the project's OpenCode config if `init` did not write it; open the folder in OpenChamber or OpenCode. `init` copies the `AGENTS.md` template into the project. The mind map appears in the Obsidian vault under `projects/<projectName>/`.
+  7. Check the search: `scopecraft vault search "GlideRecord addQuery"` lists official docs notes.
+  8. Per project: `scopecraft init` and answer its questions (they are saved in `.scopecraft/project.json`); add the printed provider entry and the `search_vault` MCP entry (`scopecraft mcp serve --project-dir <project>`, above) to the project's OpenCode config if `init` did not write them; open the folder in OpenChamber or OpenCode. `init` copies the `AGENTS.md` template into the project. The mind map appears in the Obsidian vault under `projects/<projectName>/`.
   9. Day to day: start LM Studio's server and the proxy, then work in OpenChamber or OpenCode.
   10. To change release: edit `instance.release` in the config, run `scopecraft vault sync`. To add your own knowledge: put notes in `<vaultPath>/custom/`, then run `scopecraft vault reindex`. To leave parts of the official docs out: set `docs.exclude`, then run `scopecraft vault sync`. To change a project's settings: rerun `scopecraft init`.
 
@@ -491,7 +513,7 @@ Work one milestone at a time. Stop for the user's review at the end of each.
 
 **M3: Retrieval**
 * FTS5 index (official docs and `custom/` notes, with source labels), `vault search`, `vault reindex`, and the `search_vault` MCP tool.
-* **Done when:** a fixed set of 20 representative ServiceNow questions returns a relevant note in the top 5 for an agreed fraction (agree the target with the user, e.g. 70%), results respect the configured release, a note added to `custom/` is found after `vault reindex` and a removed one is gone, and a query returns in well under a second.
+* **Done when:** a fixed set of 20 representative ServiceNow questions returns a relevant note in the top 5 for an agreed fraction (agreed 2026-11-25: 70%, 14 of 20; the set is `tests/fixtures/retrieval/questions.yaml`, run with `make eval-retrieval`), results respect the configured release, a note added to `custom/` is found after `vault reindex` and a removed one is gone, and a query returns in well under a second.
 
 **M4: Proxy, local only**
 * OpenAI-compatible endpoints per project (6a), streaming, tool-call passthrough, health, loopback binding, redacting logger.
@@ -570,7 +592,7 @@ Work one milestone at a time. Stop for the user's review at the end of each.
 * ~~Final project name?~~ Answered in M0: Scopecraft, CLI `scopecraft` (D7).
 * ~~Which local model gives acceptable speed and quality on the target Mac?~~ Answered in M0: Gemma 4 26B A4B, with Qwen2.5 Coder 14B as the lighter fallback (D4).
 * ~~Does OpenCode's base prompt fit in `local.maxContextTokens` (A13)?~~ Answered in M0: only with a trimmed OpenCode config; default raised to 16384 (D3).
-* Can each project point OpenCode at its own proxy URL or header (A14)? If not, choose another way to identify projects before M4.
+* ~~Can each project point OpenCode at its own proxy URL or header (A14)?~~ Answered in M0 (A14) and built in M4: the project id is in the provider URL `/p/<projectId>/v1` (Q2, D12).
 * Whether OpenCode tolerates the approval pause (decide after M0 and confirm in M6).
 * How many files the real docs repo produces, and whether Obsidian stays responsive with them. File count answered in M2: 52,828 notes, 397 MB for brazil (A7); Obsidian responsiveness with the M2 output is still to be checked by the user.
 * ~~Whether the real docs link format can be converted to relative links as designed.~~ Answered in M0 and M2: yes, 234,879 links converted with none broken by the sync (A8).

@@ -16,7 +16,7 @@ import tempfile
 from pathlib import Path
 
 from scopecraft.config.loader import ProjectContext, load_project
-from scopecraft.config.models import ProjectConfig
+from scopecraft.config.models import ProjectConfig, is_project_id
 from scopecraft.util import paths
 
 REGISTRY_VERSION = 1
@@ -100,14 +100,23 @@ def stale_entries(registry: Path | None = None) -> list[tuple[str, Path]]:
 def resolve_project(project_id: str | None, *, registry: Path | None = None) -> ProjectContext:
     """Find and load a project by id; never raises (fail closed)."""
     if not project_id:
-        return ProjectContext.unidentified("request has no project id")
+        return ProjectContext.unidentified("request has no project id", code="no_project_id")
+    if not is_project_id(project_id):
+        # Checked before the registry so a malformed id never reaches a lookup.
+        return ProjectContext.unidentified(
+            "project id has the wrong shape", code="invalid_project_id"
+        )
     try:
         projects = load_registry(registry)
     except RegistryError as exc:
-        return ProjectContext.unidentified(f"project registry unusable: {exc}")
+        return ProjectContext.unidentified(
+            f"project registry unusable: {exc}", code="registry_unusable"
+        )
     location = projects.get(project_id)
     if location is None:
-        return ProjectContext.unidentified(f"unknown project id {project_id!r}")
+        return ProjectContext.unidentified(
+            f"unknown project id {project_id!r}", code="unknown_project"
+        )
     context = load_project(location)
     if not context.identified or context.config is None:
         return context
@@ -116,6 +125,7 @@ def resolve_project(project_id: str | None, *, registry: Path | None = None) -> 
             f"{paths.project_file(location)} has projectId "
             f"{context.config.project_id!r}, but the registry maps {project_id!r} there",
             location,
+            code="project_id_mismatch",
         )
     return context
 

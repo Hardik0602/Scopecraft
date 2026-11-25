@@ -2,8 +2,9 @@
 
 Covers: Python version, global config, git, the local model server, the cloud
 key variable (name only), the redaction profile, the current project, the
-project registry (M1) and vault freshness (M2). Later milestones add proxy
-status (M4), cloud model probes (M6) and the OpenCode provider check (M7/M8).
+project registry (M1), vault freshness (M2), the search index (M3) and proxy
+status (M4). Later milestones add cloud model probes (M6) and the OpenCode
+provider check (M7/M8).
 
 Doctor never reads the value of the cloud key variable; it only checks that a
 variable with that name exists in the environment.
@@ -22,13 +23,20 @@ from pathlib import Path
 
 import httpx
 
+from scopecraft import __version__
 from scopecraft.config.loader import ConfigError, effective_config, load_global, load_project
-from scopecraft.config.models import GlobalConfig
+from scopecraft.config.models import GlobalConfig, split_listen
 from scopecraft.config.registry import RegistryError, load_registry, stale_entries
 from scopecraft.util import paths
+from scopecraft.util.timeutil import parse_iso_utc
+from scopecraft.vault.index import (
+    SearchIndexError,
+    identity_mismatch,
+    locate,
+    read_index_info,
+)
 from scopecraft.vault.layout import VaultError, build_layout
-from scopecraft.vault.manifest import ManifestError, load_manifest
-from scopecraft.vault.sync import parse_iso_utc
+from scopecraft.vault.manifest import Manifest, ManifestError, load_manifest
 
 #: Seconds to wait for the local model server to answer `GET /models`.
 LOCAL_PROBE_TIMEOUT_SECONDS = 3.0
@@ -73,12 +81,22 @@ def run_doctor(
     checks.append(config_check)
     checks.append(check_git())
     if config is None:
-        skipped = ("local model server", "cloud key", "vault", "redaction profile", "project")
+        skipped = (
+            "local model server",
+            "proxy",
+            "cloud key",
+            "vault",
+            "search index",
+            "redaction profile",
+            "project",
+        )
         checks += [Check(name, Status.SKIP, "needs a valid global config") for name in skipped]
     else:
         checks.append(check_local_server(config, http_client))
+        checks.append(check_proxy(config, http_client))
         checks.append(check_cloud_key(config))
         checks.append(check_vault(config))
+        checks.append(check_index(config))
         checks += check_project_and_profile(config, project_dir)
     checks.append(check_registry())
     return checks
@@ -163,7 +181,122 @@ def check_local_server(config: GlobalConfig, http_client: httpx.Client | None = 
             f"reachable, but {model} is not listed (served: {listed})",
             f"download and load {model} in LM Studio, or set local.model to a served model",
         )
-    return Check(name, Status.OK, f"{url} serves {model}")
+    return _check_loaded_context(config, http_client, url)
+
+
+def _lmstudio_models_url(endpoint: str) -> str | None:
+    """LM Studio's own model list (`/api/v0/models`), next to its `/v1` API."""
+    base = endpoint.rstrip("/")
+    return base.removesuffix("/v1") + "/api/v0/models" if base.endswith("/v1") else None
+
+
+def _check_loaded_context(
+    config: GlobalConfig, http_client: httpx.Client | None, served_url: str
+) -> Check:
+    """Is `local.model` loaded, with at least `local.maxContextTokens` of context?
+
+    Uses LM Studio's `/api/v0/models` (`state`, `loaded_context_length`; seen
+    2026-11-25). A server without that endpoint is not LM Studio, and the
+    context cannot be checked; that is reported but is not a problem.
+    """
+    name = "local model server"
+    model = config.local.model
+    needed = config.local.max_context_tokens
+    ok_unchecked = Check(
+        name, Status.OK, f"{served_url} serves {model} (loaded context length not checked)"
+    )
+    url = _lmstudio_models_url(config.local.endpoint)
+    if url is None:
+        return ok_unchecked
+    client = http_client or new_http_client()
+    try:
+        response = client.get(url)
+        entries = response.json()["data"] if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        entries = None
+    finally:
+        if http_client is None:
+            client.close()
+    entry = next((e for e in entries or [] if isinstance(e, dict) and e.get("id") == model), None)
+    if entry is None:
+        return ok_unchecked
+    reload_fix = (
+        f"in LM Studio, load {model} with a context length of at least {needed} "
+        "and save it as the model's default (a load on first request uses the default)"
+    )
+    state = entry.get("state")
+    if state is None:
+        return ok_unchecked
+    if state != "loaded":
+        return Check(
+            name,
+            Status.WARN,
+            f"{model} is downloaded but not loaded; the first request will load it "
+            "with LM Studio's default context length",
+            reload_fix,
+        )
+    loaded = entry.get("loaded_context_length")
+    if not isinstance(loaded, int) or isinstance(loaded, bool):
+        return ok_unchecked
+    if loaded < needed:
+        return Check(
+            name,
+            Status.WARN,
+            f"{model} is loaded with a context length of {loaded}, below "
+            f"local.maxContextTokens ({needed}); long OpenCode requests will fail",
+            reload_fix,
+        )
+    return Check(name, Status.OK, f"{served_url} serves {model}, loaded with {loaded} context")
+
+
+def check_proxy(config: GlobalConfig, http_client: httpx.Client | None = None) -> Check:
+    """Is `scopecraft proxy start` running at `proxy.listen`? (`GET /health`).
+
+    A proxy that is not running is a warning, like LM Studio being off: the
+    user only needs it while working with OpenCode.
+    """
+    name = "proxy"
+    host, port = split_listen(config.proxy.listen)
+    base = f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
+    url = f"{base}/health"
+    client = http_client or new_http_client()
+    try:
+        response = client.get(url)
+    except httpx.HTTPError as exc:
+        return Check(
+            name,
+            Status.WARN,
+            f"not running at {base} ({exc.__class__.__name__})",
+            "run `scopecraft proxy start` in its own terminal before opening OpenCode",
+        )
+    finally:
+        if http_client is None:
+            client.close()
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    if (
+        response.status_code != 200
+        or not isinstance(payload, dict)
+        or payload.get("service") != "scopecraft-proxy"
+    ):
+        return Check(
+            name,
+            Status.WARN,
+            f"something other than the scopecraft proxy answers at {base} "
+            f"(HTTP {response.status_code})",
+            f"stop the program using port {port}, or change proxy.listen",
+        )
+    running = str(payload.get("version", "?"))
+    if running != __version__:
+        return Check(
+            name,
+            Status.WARN,
+            f"running at {base}, but it is version {running} and this CLI is {__version__}",
+            "restart it: Ctrl-C in its terminal, then `scopecraft proxy start`",
+        )
+    return Check(name, Status.OK, f"running at {base} (version {running})")
 
 
 def check_cloud_key(config: GlobalConfig) -> Check:
@@ -220,6 +353,58 @@ def check_vault(config: GlobalConfig, now: datetime | None = None) -> Check:
             Status.WARN,
             f"{detail}; older than docs.syncWarnAfterDays ({limit})",
             f"{sync_hint} (ServiceNow republishes the docs about monthly)",
+        )
+    return Check(name, Status.OK, detail)
+
+
+def _synced_manifest(config: GlobalConfig) -> Manifest | None:
+    """The sync manifest for instance.release, or None (the vault check reports why)."""
+    try:
+        return load_manifest(build_layout(config).manifest_path)
+    except (VaultError, ManifestError):
+        return None
+
+
+def check_index(config: GlobalConfig) -> Check:
+    """Is there a search index for instance.release, and does it match the synced vault?"""
+    name = "search index"
+    reindex = "run `scopecraft vault reindex`"
+    try:
+        loc = locate(config)
+    except SearchIndexError as exc:
+        return Check(name, Status.FAIL, str(exc), "fix search.indexPath in the config")
+    manifest = _synced_manifest(config)
+    try:
+        info = read_index_info(loc)
+    except SearchIndexError as exc:
+        return Check(name, Status.WARN, str(exc), f"{reindex} to rebuild it")
+    if info is None:
+        if manifest is None:
+            return Check(name, Status.SKIP, "no synced vault yet, so no index")
+        return Check(
+            name,
+            Status.WARN,
+            f"no search index for release {loc.release} at {loc.index_path}",
+            reindex,
+        )
+    mismatch = identity_mismatch(loc, info)
+    if mismatch:
+        return Check(
+            name,
+            Status.WARN,
+            f"{loc.index_path} was built for other settings ({', '.join(mismatch)})",
+            reindex,
+        )
+    detail = (
+        f"{loc.index_path}: {info.docs_notes} docs notes, {info.custom_notes} custom notes, "
+        f"last updated {info.updated_at}"
+    )
+    if manifest is not None and len(manifest.notes) != info.docs_notes:
+        return Check(
+            name,
+            Status.WARN,
+            f"{detail}; the vault has {len(manifest.notes)} synced notes",
+            f"{reindex}; if you changed docs.exclude, run `scopecraft vault sync` first",
         )
     return Check(name, Status.OK, detail)
 

@@ -35,6 +35,13 @@ def test_project_file(tmp_path: Path) -> None:
     assert paths.project_file(tmp_path) == tmp_path / ".scopecraft" / "project.json"
 
 
+def test_index_file(isolated_env: Path, tmp_path: Path) -> None:
+    assert paths.index_file(tmp_path / "idx", "brazil") == tmp_path / "idx" / "brazil.sqlite"
+    assert paths.index_file("~/.scopecraft/index", "zurich") == (
+        isolated_env / ".scopecraft" / "index" / "zurich.sqlite"
+    )
+
+
 def test_is_within(tmp_path: Path) -> None:
     root = tmp_path / "vault"
     (root / "brazil").mkdir(parents=True)

@@ -13,6 +13,7 @@ from scopecraft.config.models import (
     ALLOW_NON_LOOPBACK,
     GlobalConfig,
     ProjectConfig,
+    check_release_name,
     find_literal_secrets,
     split_listen,
 )
@@ -143,6 +144,62 @@ def test_local_endpoint_may_be_http() -> None:
         _global({"local": {"endpoint": "127.0.0.1:1234"}})
 
 
+def test_local_request_settings_defaults_and_values() -> None:
+    cfg = GlobalConfig()
+    assert cfg.local.request_timeout_seconds == 300
+    assert cfg.local.request_defaults == {}
+    cfg = _global(
+        {"local": {"requestTimeoutSeconds": 30, "requestDefaults": {"reasoning_effort": "none"}}}
+    )
+    assert cfg.local.request_timeout_seconds == 30
+    assert cfg.local.request_defaults == {"reasoning_effort": "none"}
+
+
+@pytest.mark.parametrize("timeout", [0, -5, 3601, "300", True, 1.5])
+def test_local_request_timeout_rejects_bad_values(timeout: Any) -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"local": {"requestTimeoutSeconds": timeout}})
+    assert "local.requestTimeoutSeconds" in _error_locs(exc)
+
+
+@pytest.mark.parametrize("field", ["model", "messages", "stream", "tools", "tool_choice"])
+def test_local_request_defaults_cannot_set_reserved_fields(field: str) -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"local": {"requestDefaults": {field: "x"}}})
+    assert "local.requestDefaults" in _error_locs(exc)
+    assert field in str(exc.value)
+
+
+def test_strip_leading_blocks_default_empty_and_invalid() -> None:
+    blocks = GlobalConfig().local.strip_leading_blocks
+    assert [(b.start, b.end) for b in blocks] == [("<|channel>", "<channel|>")]
+    assert _global({"local": {"stripLeadingBlocks": []}}).local.strip_leading_blocks == []
+    custom = _global({"local": {"stripLeadingBlocks": [{"start": "<think>", "end": "</think>"}]}})
+    assert custom.local.strip_leading_blocks[0].end == "</think>"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        [{"start": "", "end": "x"}],
+        [{"start": "<a>"}],
+        [{"start": "<a>", "end": "</a>", "extra": 1}],
+        ["<|channel>"],
+        {"start": "<a>", "end": "</a>"},
+    ],
+)
+def test_strip_leading_blocks_rejects_bad_values(value: Any) -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"local": {"stripLeadingBlocks": value}})
+    assert any(loc.startswith("local.stripLeadingBlocks") for loc in _error_locs(exc))
+
+
+def test_local_request_defaults_must_be_a_mapping() -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"local": {"requestDefaults": ["reasoning_effort"]}})
+    assert "local.requestDefaults" in _error_locs(exc)
+
+
 @pytest.mark.parametrize("listen", ["127.0.0.1:8787", "127.0.0.2:1", "[::1]:8787"])
 def test_listen_loopback_ok(listen: str) -> None:
     assert _global({"proxy": {"listen": listen}}).proxy.listen == listen
@@ -223,6 +280,58 @@ def test_sync_warn_after_days_is_positive_int(days: Any) -> None:
 
 def test_sync_warn_after_days_default() -> None:
     assert GlobalConfig().docs.sync_warn_after_days == 31
+
+
+# --- search -----------------------------------------------------------------
+
+
+def test_search_defaults() -> None:
+    search = GlobalConfig().search
+    assert search.index_path == "~/.scopecraft/index"
+    assert search.top_k == 5
+    assert search.max_result_chars == 2000
+
+
+def test_search_accepts_valid_values() -> None:
+    search = _global(
+        {"search": {"indexPath": "/srv/idx", "topK": 10, "maxResultChars": 200}}
+    ).search
+    assert (search.index_path, search.top_k, search.max_result_chars) == ("/srv/idx", 10, 200)
+    assert _global({"search": {"topK": 1, "maxResultChars": 20000}}).search.top_k == 1
+
+
+@pytest.mark.parametrize("top_k", [0, -1, 11, "5", True, 2.5, None])
+def test_search_top_k_bounds_and_type(top_k: Any) -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"search": {"topK": top_k}})
+    assert "search.topK" in _error_locs(exc)
+
+
+@pytest.mark.parametrize("chars", [0, 199, 20001, "2000", False])
+def test_search_max_result_chars_bounds_and_type(chars: Any) -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"search": {"maxResultChars": chars}})
+    assert "search.maxResultChars" in _error_locs(exc)
+
+
+def test_search_unknown_key_and_empty_path_rejected() -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"search": {"topk": 3}})
+    assert "search.topk" in _error_locs(exc)
+    with pytest.raises(ValidationError) as exc:
+        _global({"search": {"indexPath": ""}})
+    assert "search.indexPath" in _error_locs(exc)
+
+
+@pytest.mark.parametrize("release", ["brazil", "zurich-2", "a.b_c", "9x"])
+def test_check_release_name_accepts(release: str) -> None:
+    assert check_release_name(release) == release
+
+
+@pytest.mark.parametrize("release", ["Brazil", "../x", "a/b", "", ".hidden", "x y", "-x"])
+def test_check_release_name_rejects(release: str) -> None:
+    with pytest.raises(ValueError, match="release must be lowercase"):
+        check_release_name(release)
 
 
 def test_branch_map_validated() -> None:
@@ -316,6 +425,7 @@ def test_project_full_file_from_guide() -> None:
     [
         {"projectId": "AB"},
         {"projectId": "../x"},
+        {"projectId": "acme-widget-1a2b\n"},
         {"projectName": "a/b"},
         {"projectName": ".hidden"},
         {"projectName": ""},

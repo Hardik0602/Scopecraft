@@ -161,7 +161,7 @@ The skills replace these prompts. Use the prompts only if a skill does not load.
 - **New project:** `scopecraft init` in the project folder and answer its questions (they are saved in `.scopecraft/project.json`); it copies `AGENTS.md` and prints the OpenCode provider entry for the project.
 - **Change a project setting:** rerun `scopecraft init` or edit `.scopecraft/project.json`.
 - **Change release:** edit `instance.release` in `~/.scopecraft/config.yaml`, then `scopecraft vault sync`.
-- **Add your own knowledge:** put notes in `<vault>/custom/`, then `scopecraft vault reindex`.
+- **Add your own knowledge:** put notes in `<vault>/custom/`, then `scopecraft vault reindex`. Check what the assistant will find with `scopecraft vault search "<words>"`.
 - **Leave out parts of the official docs:** set `docs.exclude`, then `scopecraft vault sync`.
 - **Monthly:** `scopecraft vault sync`; `scopecraft doctor` warns when the vault is old.
 - **Cloud model changes:** edit `cloud.model` and `fallbackModels` in the config after a direct test call works.

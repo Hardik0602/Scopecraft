@@ -1,0 +1,345 @@
+"""The proxy's HTTP app: OpenAI-compatible endpoints per project (guide 6a, 7.3).
+
+Endpoints:
+
+* `POST /p/<projectId>/v1/chat/completions` and `GET /p/<projectId>/v1/models`:
+  requests from an identified project's OpenCode provider.
+* `POST /v1/chat/completions` and `GET /v1/models`: no project id, so the
+  request is unidentified: served locally, cloud blocked.
+* `GET /health`: liveness and version, for `scopecraft doctor`.
+
+Every request is checked before anything else: the `Host` header must name a
+loopback address (or the configured listen host), which stops a web page from
+reaching the proxy through DNS rebinding; and when `proxy.localToken` is set,
+the `X-Scopecraft-Token` header must match it (not needed for `/health`).
+
+M4 serves every chat request with the local model. Responses carry
+`X-Scopecraft-Route` and `X-Scopecraft-Cloud` headers so the cloud decision is
+visible, and each request writes one metadata-only log line.
+"""
+
+from __future__ import annotations
+
+import errno
+import hmac
+import json
+import socket
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import httpx
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from scopecraft import __version__
+from scopecraft.config.models import GlobalConfig, split_listen
+from scopecraft.proxy.filters import StreamFilter, strip_reply
+from scopecraft.proxy.router import RequestContext, identify_request
+from scopecraft.proxy.upstream import LocalClient, PreparedRequest, UpstreamError
+from scopecraft.proxy.upstream import prepare_local_request as prepare
+from scopecraft.util.logging import FieldValue, log_event
+
+TOKEN_HEADER = "X-Scopecraft-Token"  # noqa: S105 - a header name, not a secret
+ROUTE_HEADER = "X-Scopecraft-Route"
+CLOUD_HEADER = "X-Scopecraft-Cloud"
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _error(status: int, message: str, code: str, headers: dict[str, str] | None = None) -> Response:
+    """An OpenAI-style error reply, which OpenCode shows to the user."""
+    body = {
+        "error": {"message": f"scopecraft proxy: {message}", "type": "proxy_error", "code": code}
+    }
+    return JSONResponse(body, status_code=status, headers=headers)
+
+
+def _host_name(host_header: str) -> str:
+    """'127.0.0.1:8787' -> '127.0.0.1'; '[::1]:8787' -> '::1'; lowercase."""
+    value = host_header.strip().lower()
+    if value.startswith("["):
+        return value[1 : value.find("]")] if "]" in value else ""
+    return value.rsplit(":", 1)[0] if value.count(":") == 1 else value
+
+
+def _ms_since(start: float) -> int:
+    return int((time.monotonic() - start) * 1000)
+
+
+def _usage(payload: Any) -> dict[str, FieldValue]:
+    """Token counts from an OpenAI `usage` object, if present and well-formed."""
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    if not isinstance(usage, dict):
+        return {}
+    out: dict[str, FieldValue] = {}
+    for key in ("prompt_tokens", "completion_tokens"):
+        value = usage.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            out[key] = value
+    return out
+
+
+def _stream_usage(line: str) -> dict[str, FieldValue]:
+    """Token counts from an SSE `data:` line that carries a usage object."""
+    if not line.startswith("data:") or '"usage"' not in line:
+        return {}
+    try:
+        return _usage(json.loads(line[5:]))
+    except ValueError:
+        return {}
+
+
+def _check_body(raw: bytes) -> tuple[dict[str, Any] | None, str]:
+    """Parse a chat request body; return (body, "") or (None, problem)."""
+    try:
+        body = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return None, "the request body is not valid JSON"
+    if not isinstance(body, dict):
+        return None, "the request body must be a JSON object"
+    messages = body.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return None, "the request needs a non-empty 'messages' list"
+    if not all(isinstance(m, dict) for m in messages):
+        return None, "every entry in 'messages' must be an object"
+    if "stream" in body and not isinstance(body["stream"], bool):
+        return None, "'stream' must be true or false"
+    return body, ""
+
+
+def create_app(
+    config: GlobalConfig,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+    registry: Path | None = None,
+) -> FastAPI:
+    """Build the proxy app. `transport` and `registry` are for tests."""
+    local_client = LocalClient(config.local, transport=transport)
+    listen_host, _port = split_listen(config.proxy.listen)
+    allowed_hosts = _LOOPBACK_HOSTS | {listen_host.lower()}
+    token = config.proxy.local_token.encode()
+    strip_blocks = config.local.strip_leading_blocks
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        yield
+        await local_client.aclose()
+
+    app = FastAPI(
+        title="scopecraft proxy",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+
+    def guard(request: Request, endpoint: str, *, need_token: bool = True) -> Response | None:
+        """Host and token checks; return an error reply, or None to continue."""
+        host = request.headers.get("host", "")
+        if _host_name(host) not in allowed_hosts:
+            log_event("rejected", reason="bad_host", endpoint=endpoint, status=403)
+            return _error(403, "requests must be addressed to a loopback host", "bad_host")
+        if need_token and token:
+            given = request.headers.get(TOKEN_HEADER, "").encode()
+            if not hmac.compare_digest(given, token):
+                log_event("rejected", reason="bad_token", endpoint=endpoint, status=401)
+                return _error(
+                    401, f"missing or wrong {TOKEN_HEADER} header (proxy.localToken)", "bad_token"
+                )
+        return None
+
+    @app.exception_handler(StarletteHTTPException)
+    async def not_found(request: Request, exc: StarletteHTTPException) -> Response:
+        # Unknown paths and wrong methods get the same OpenAI-style error shape.
+        log_event("rejected", reason="not_found", endpoint="other", status=exc.status_code)
+        return _error(
+            exc.status_code,
+            f"no such endpoint: {request.method} {request.url.path}"
+            if exc.status_code == 404
+            else str(exc.detail),
+            "not_found",
+        )
+
+    @app.get("/health")
+    async def health(request: Request) -> Response:
+        if (problem := guard(request, "health", need_token=False)) is not None:
+            return problem
+        return JSONResponse({"status": "ok", "service": "scopecraft-proxy", "version": __version__})
+
+    async def models(request: Request, project_id: str | None) -> Response:
+        if (problem := guard(request, "models")) is not None:
+            return problem
+        ctx = identify_request(config, project_id, registry=registry)
+        data = [{"id": config.local.model, "object": "model", "owned_by": "scopecraft"}]
+        return JSONResponse({"object": "list", "data": data}, headers=_route_headers(ctx))
+
+    async def chat(request: Request, project_id: str | None) -> Response:
+        start = time.monotonic()
+        if (problem := guard(request, "chat")) is not None:
+            return problem
+        ctx = identify_request(config, project_id, registry=registry)
+        headers = _route_headers(ctx)
+        meta: dict[str, FieldValue] = {
+            "project": project_id or None,
+            "route": ctx.route,
+            "cloud": ctx.cloud_status,
+            "reason": ctx.cloud_block_code or None,
+            "endpoint": "chat",
+        }
+
+        body, problem_text = _check_body(await request.body())
+        if body is None:
+            log_event("request", **meta, status=400, error=None, latency_ms=_ms_since(start))
+            return _error(400, problem_text, "bad_body", headers)
+
+        prepared = prepare(body, config.local)
+        meta.update(
+            stream=prepared.stream,
+            tools=bool(body.get("tools")),
+            est_prompt_tokens=prepared.est_prompt_tokens,
+            max_tokens=prepared.max_tokens,
+            clamped=prepared.clamped,
+        )
+        if prepared.stream:
+            return await _stream(prepared, headers, meta, start)
+        try:
+            payload = await local_client.complete(prepared)
+        except UpstreamError as exc:
+            return _upstream_failure(exc, headers, meta, start)
+        log_event("request", **meta, status=200, latency_ms=_ms_since(start), **_usage(payload))
+        return JSONResponse(strip_reply(payload, strip_blocks), headers=headers)
+
+    async def _stream(
+        prepared: PreparedRequest,
+        headers: dict[str, str],
+        meta: dict[str, FieldValue],
+        start: float,
+    ) -> Response:
+        try:
+            upstream = await local_client.open_stream(prepared)
+        except UpstreamError as exc:
+            return _upstream_failure(exc, headers, meta, start)
+
+        async def relay() -> AsyncIterator[str]:
+            usage: dict[str, FieldValue] = {}
+            error: str | None = None
+            stream_filter = StreamFilter(strip_blocks)
+            try:
+                async for line in upstream.lines():
+                    usage = _stream_usage(line) or usage
+                    for out in stream_filter.process(line):
+                        yield out
+            except UpstreamError as exc:
+                error = exc.kind
+                for out in stream_filter.finish():
+                    yield out
+                event = {
+                    "error": {
+                        "message": f"scopecraft proxy: {exc.message}",
+                        "type": "proxy_error",
+                        "code": exc.kind,
+                    }
+                }
+                yield f"data: {json.dumps(event)}\n\n"
+            finally:
+                await upstream.aclose()
+                log_event(
+                    "request" if error is None else "stream_error",
+                    **meta,
+                    status=200,
+                    error=error,
+                    latency_ms=_ms_since(start),
+                    **usage,
+                )
+
+        stream_headers = {**headers, "Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+        return StreamingResponse(relay(), media_type="text/event-stream", headers=stream_headers)
+
+    def _upstream_failure(
+        exc: UpstreamError, headers: dict[str, str], meta: dict[str, FieldValue], start: float
+    ) -> Response:
+        log_event(
+            "upstream_error",
+            **meta,
+            status=exc.status,
+            upstream_status=exc.upstream_status,
+            error=exc.kind,
+            latency_ms=_ms_since(start),
+        )
+        return _error(exc.status, exc.message, exc.kind, headers)
+
+    @app.get("/v1/models")
+    async def models_unidentified(request: Request) -> Response:
+        return await models(request, None)
+
+    @app.get("/p/{project_id}/v1/models")
+    async def models_project(request: Request, project_id: str) -> Response:
+        return await models(request, project_id)
+
+    @app.post("/v1/chat/completions")
+    async def chat_unidentified(request: Request) -> Response:
+        return await chat(request, None)
+
+    @app.post("/p/{project_id}/v1/chat/completions")
+    async def chat_project(request: Request, project_id: str) -> Response:
+        return await chat(request, project_id)
+
+    return app
+
+
+def _route_headers(ctx: RequestContext) -> dict[str, str]:
+    return {ROUTE_HEADER: ctx.route, CLOUD_HEADER: ctx.cloud_header()}
+
+
+# --- running the server ----------------------------------------------------------------
+
+
+class ProxyStartError(Exception):
+    """The proxy cannot start (for example, the port is taken)."""
+
+
+def bind_socket(host: str, port: int) -> socket.socket:
+    """Bind the listening socket before the server starts, so errors are clear.
+
+    Binding here (instead of inside uvicorn) turns "address already in use"
+    into one readable message, and leaves no window between check and use.
+    """
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((host, port))
+    except OSError as exc:
+        sock.close()
+        if exc.errno == errno.EADDRINUSE:
+            raise ProxyStartError(
+                f"port {port} on {host} is already in use; is another `scopecraft proxy start` "
+                "running? Stop it, or change proxy.listen"
+            ) from None
+        raise ProxyStartError(f"cannot listen on {host}:{port} ({exc.strerror})") from None
+    sock.set_inheritable(True)
+    return sock
+
+
+def serve(app: FastAPI, sock: socket.socket) -> None:
+    """Run the app on an already-bound socket until interrupted.
+
+    uvicorn's access log is off: it would print every request path, and the
+    proxy writes its own metadata-only line per request instead.
+    """
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            log_level="warning",
+            access_log=False,
+            server_header=False,
+            lifespan="on",
+        )
+    )
+    server.run(sockets=[sock])
