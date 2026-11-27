@@ -28,6 +28,8 @@ from pydantic import (
 )
 from pydantic.alias_generators import to_camel
 
+from scopecraft.redaction.secrets import GENERIC_KIND, credential_kind, looks_like_generic_token
+
 #: Validation context key that allows `proxy.listen` on a non-loopback address.
 ALLOW_NON_LOOPBACK = "allow_non_loopback"
 
@@ -40,21 +42,6 @@ _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 _PROJECT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 
-# Known API key and credential shapes. These run on every string in the config.
-_KEY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("Groq API key", re.compile(r"gsk_[A-Za-z0-9]{20,}")),
-    ("NVIDIA API key", re.compile(r"nvapi-[A-Za-z0-9_-]{20,}")),
-    ("OpenAI-style API key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}")),
-    ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}")),
-    ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-    ("Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}")),
-    ("bearer token", re.compile(r"\bBearer\s+\S{8,}", re.IGNORECASE)),
-    ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
-)
-# A long mixed-case alphanumeric run with digits: the shape of most opaque keys.
-# '/' is left out on purpose so file paths (e.g. /private/var/.../T/x) never match.
-_GENERIC_TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-+=]{32,}$")
-
 #: Chat request fields `local.requestDefaults` may not set: the proxy chooses the model,
 #: and the conversation, tools and streaming mode belong to the agent.
 RESERVED_REQUEST_FIELDS = frozenset(
@@ -63,15 +50,6 @@ RESERVED_REQUEST_FIELDS = frozenset(
 
 #: Fields allowed to hold a literal token (still checked for cloud key shapes).
 _LITERAL_TOKEN_FIELDS = frozenset({"proxy.localToken"})
-
-
-def _looks_like_generic_token(value: str) -> bool:
-    return (
-        _GENERIC_TOKEN_RE.match(value) is not None
-        and any(c.isupper() for c in value)
-        and any(c.islower() for c in value)
-        and any(c.isdigit() for c in value)
-    )
 
 
 def _iter_strings(data: Any, path: str = "") -> Iterator[tuple[str, str]]:
@@ -97,14 +75,13 @@ def find_literal_secrets(data: Any) -> list[tuple[str, str]]:
     """
     hits: list[tuple[str, str]] = []
     for path, value in _iter_strings(data):
-        for kind, pattern in _KEY_PATTERNS:
-            if pattern.search(value):
-                hits.append((path, kind))
-                break
-        else:
-            base_path = path.removesuffix(" (key name)")
-            if base_path not in _LITERAL_TOKEN_FIELDS and _looks_like_generic_token(value):
-                hits.append((path, "opaque token"))
+        kind = credential_kind(value)
+        if kind is not None:
+            hits.append((path, kind))
+            continue
+        base_path = path.removesuffix(" (key name)")
+        if base_path not in _LITERAL_TOKEN_FIELDS and looks_like_generic_token(value):
+            hits.append((path, GENERIC_KIND))
     return hits
 
 
@@ -377,7 +354,9 @@ class CloudConfig(ConfigModel):
 
 class RedactionConfig(ConfigModel):
     default_profile: str = Field(default="~/.scopecraft/redaction/default.yaml", min_length=1)
-    secrets_scan: bool = True
+    # The second-pass secrets scan is part of fail-closed redaction, so like
+    # `cloud.failClosed` it cannot be turned off; `false` is a config error.
+    secrets_scan: Literal[True] = True
 
 
 class MindmapConfig(ConfigModel):

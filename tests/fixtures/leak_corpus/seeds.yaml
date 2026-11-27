@@ -36,6 +36,12 @@
       "terms": ["Initech"],
       "secrets": ["nvapi-FAKE000000000000000000000000000000000000000000000000000000", "FAKE-api-key-0003", "FAKE-client-secret-0004", "FAKEKEYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"],
       "must_keep": ["GlideRecord", "sys_user", "gs"]
+    },
+    "tool_result_acme_shell.txt": {
+      "identifiers": ["jdoe", "acme-widgets", "acme-prod.service-now.example", "ACME_SN_INSTANCE", "x_acme_widget_order", "u_acme_cost_center"],
+      "terms": ["Globex Corp"],
+      "secrets": ["gsk_FAKE00000000000000000000000000000000000000000000000000", "AKIAFAKE000000000000"],
+      "must_keep": ["brazil", "c_GlideAjaxAPI.md", "GROQ_API_KEY", "AWS_ACCESS_KEY_ID", "Obsidian/ServiceNowVault"]
     }
   }
 }

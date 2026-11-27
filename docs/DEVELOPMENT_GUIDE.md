@@ -238,8 +238,8 @@ cloud:
   triggers: [user_request, local_error, context_overflow, complex_architecture]
   complexArchitecturePatterns: ["architecture", "design review", "integration design"]   # case-insensitive keywords or regexes, matched against the latest user message only
 redaction:
-  defaultProfile: ~/.scopecraft/redaction/default.yaml   # holds company terms; never inside a repo
-  secretsScan: true
+  defaultProfile: ~/.scopecraft/redaction/default.yaml   # holds company terms; never inside a repo; format in 7.6
+  secretsScan: true           # second-pass secrets scan; cannot be turned off (false is rejected)
 mindmap:
   outputDir: ""               # blank = <docs.vaultPath>/projects ; set another Obsidian vault folder to keep confidential project maps separate
 ```
@@ -281,7 +281,7 @@ The proxy is one process shared by every project, but `allowCloud`, `isConfident
 * Reject any config field that looks like a literal API key; `apiKeyEnv` must be an environment variable name. Error messages name the field but never echo the value.
 * Unknown keys and wrong types are errors (no type coercion: `"yes"` is not a boolean, `"120"` is not an integer); the message gives the field path and a fix.
 * `proxy.listen` must bind to loopback (`127.0.0.1` or `::1`, written `[::1]:8787`) unless the user passes an explicit `--allow-non-loopback` flag.
-* `cloud.baseUrl` and `docs.repo` must be `https://`; no URL in the config may contain a user name or password. `cloud.failClosed` must be `true`; `false` is rejected.
+* `cloud.baseUrl` and `docs.repo` must be `https://`; no URL in the config may contain a user name or password. `cloud.failClosed` and `redaction.secretsScan` must be `true`; `false` is rejected.
 * Expand `~` and resolve paths; refuse paths that escape expected roots when writing the vault.
 * `search.indexPath` must not be inside `docs.vaultPath` or `docs.clonePath`. Every index command checks this, and `vault sync` refuses to start, before any git or vault work, when it is wrong.
 * `cloud.approvalTimeoutSeconds` must be a positive integer; a missing value defaults to 120, and an invalid one is a config error, so nothing runs with it.
@@ -409,29 +409,31 @@ Rules: never send before an explicit approval when the setting is on; the approv
 
 **Purpose:** replace sensitive items with stable, reversible placeholders before any cloud call, and restore them in the response.
 
-**Profile location:** the active profile is the project's `redactionProfilePath`, or `redaction.defaultProfile` (`~/.scopecraft/redaction/default.yaml`) when that is null. Profiles hold company terms, so they live outside any repository; the repo ships only `redaction/default.example.yaml`. A missing or invalid profile for a confidential project blocks cloud calls.
+**Profile location:** the active profile is the project's `redactionProfilePath`, or `redaction.defaultProfile` (`~/.scopecraft/redaction/default.yaml`) when that is null. Profiles hold company terms, so they live outside any repository; the repo ships only `redaction/default.example.yaml`. A missing or invalid profile for a confidential project blocks cloud calls. A non-confidential project with no profile file still gets secrets and the built-in rules (emails, URL hosts, IPs, sys_ids, home-folder user names, `x_`/`u_` names) redacted; an invalid profile blocks for every project.
+
+**Profile format (M5, D13):** YAML, validated as strictly as the config (unknown keys and wrong types are errors; messages name the field, never the value). Keys: `version: 1`; `terms` (whole words or phrases, case-insensitive, any spacing); `termWords` (at least 3 characters; any identifier containing one is replaced, e.g. `acme` covers `AcmeWidgetUtils` and `acme-dev`); `tables`, `fields` (names without a prefix); `tablePrefixes` (default `[x_]`), `fieldPrefixes` (default `[u_]`); `hostSuffixes` (default `[service-now.com]`); `detect` switches `urlHosts`, `emails`, `ipAddresses`, `sysIds`, `homePaths` (all default `true`); `allowlist` (out-of-the-box names, hosts or addresses never replaced; compared exactly). Template: `redaction/default.example.yaml`.
 
 **What to detect (configurable in the profile):**
 * Custom tables and fields: scoped names (`x_<vendor>_<app>_*`) and custom prefixes (`u_*`), plus user-listed names.
 * Company-specific terms: a user-defined list (names, product names, internal system names).
 * Instance hostnames and URLs (e.g. `*.service-now.com`, custom domains in the profile).
-* Credentials and secrets: API keys, tokens, passwords in assignments, basic-auth strings, private key blocks, bearer tokens; common key formats via patterns.
+* Credentials and secrets: API keys, tokens, passwords in quoted and unquoted assignments (`.env` lines to the end of the line, LF or CRLF, YAML, credentials files; a value that is entirely a `${...}`, `$VAR` or `%VAR%` reference, or code such as `getToken()`, is not a secret), basic-auth strings, private key blocks (PEM and PGP), bearer tokens; common key formats via patterns.
 * Optionally: sys_ids (32 hex chars), email addresses, IP addresses.
 * An **allowlist** of out-of-the-box identifiers that must not be redacted (`incident`, `task`, `sys_id`, `GlideRecord`, and so on), so the model still understands the platform. Keep it a user-editable file.
 
-**Placeholders:** typed and numbered, deterministic per project: `<TABLE_1>`, `<FIELD_3>`, `<TERM_2>`, `<HOST_1>`, `<SECRET_1>`. The same original string always maps to the same placeholder within a project. Placeholders must be unlikely to collide with real code (including XML and Jelly markup); test restore on such content.
+**Placeholders:** typed and numbered, deterministic per project: `<TABLE_1>`, `<FIELD_3>`, `<TERM_2>`, `<NAME_1>`, `<HOST_1>`, `<SECRET_1>`, `<EMAIL_1>`, `<IP_1>`, `<SYSID_1>`, `<USER_1>`. The same original string always maps to the same placeholder within a project. Input that already contains placeholder-shaped text is blocked. The `<KIND_n>` form was kept after the M5 round-trip test (Q6, D13): models kept it exactly in code, including inside Jelly, while the `__TABLE_1__` alternative led a model to invent new placeholders in identifier position.
 
-**Mapping store:** `redactionMapPath` (per project, local only, git-ignored, file mode `0600`). Never log it or send it anywhere.
+**Mapping store:** `redactionMapPath` (per project, local only, git-ignored, file mode `0600`, locked while a request is redacted, saved only when the whole request was redacted; a corrupt map blocks and is never overwritten). Never log it or send it anywhere. Secrets are never written to it: `<SECRET_n>` entries live in memory for one request.
 
-**Restore:** replace placeholders in the cloud response with originals, including inside code blocks. **Streaming:** a placeholder can be split across chunks (e.g. `<TAB` then `LE_1>`); `stream.py` must buffer partial placeholders and flush correctly. Add tests for chunk boundaries.
+**Restore:** replace placeholders in the cloud response with originals, including inside code blocks and tool-call arguments (JSON-escaped). Only placeholders the request sent are restored; any other placeholder in a reply (one the model made up) becomes `[unknown: KIND_n]` and is counted, so it can never turn into an unrelated original from elsewhere in the project map, and the reply sent back as history does not trip the placeholder-in-input block. JSON-escaped placeholders in tool-call arguments (`\u003cTABLE_1\u003e`, after an even number of backslashes) are restored too, streamed or not. **Streaming:** a placeholder can be split across chunks (e.g. `<TAB` then `LE_1>`); `stream.py` must buffer partial placeholders and flush correctly. Add tests for chunk boundaries.
 
-**Coverage:** apply to every outbound message part: user, system, assistant history, tool calls and tool results, and attached file contents.
+**Coverage:** apply to every outbound message part: user, system, assistant history, tool calls and tool results, and attached file contents, plus tool definitions. The request is walked by position: protocol fields are kept only where the chat format puts them (a message's `role` and `tool_call_id`, a tool call's `id` and `type`, the top-level `model`, ...); everywhere else, including tool-call arguments (redacted as JSON) and fields the walker does not know, every key and value is content. Every string and number under a secret-named key (`password`, `apiKey`, `credentials`), at any depth below it, is replaced; in a tool's JSON Schema only the value keywords (`default`, `examples`, `enum`, `const`) of a secret-named property are, so its `type` and `description` stay readable. Only `text` and `refusal` content parts are allowed; any other part (image, audio, video, file) blocks the call. Tool, function and participant names cannot hold placeholders (the API allows only `[A-Za-z0-9_-]`), so a confidential name there blocks with `redaction_tool_name` unless it is listed exactly in the allowlist. Only `function` tools are understood; any other tool type blocks.
 
 **Fail closed:** any exception, unparseable payload, mapping write failure, or a secret-pattern hit that could not be replaced raises an error and blocks the call.
 
 **Secrets scan:** run after redaction as a second pass. If anything secret-like survives, block.
 
-**Offline preview:** `scopecraft redact-preview <file>` shows what would be sent, for testing a profile.
+**Offline preview:** `scopecraft redact-preview <file> [--project-dir DIR]` shows what would be sent, for testing a profile: the redacted text on stdout, the profile, map and per-kind counts on stderr. It reads the project's map but never writes it, never prints the mapping, and prints only the reason (exit 1) when the text would be blocked.
 
 **Be honest about limits:** redaction cannot hide proprietary logic. Document this in `README.md`.
 
@@ -457,7 +459,7 @@ Rules: never send before an explicit approval when the setting is on; the approv
 
 | Command | Purpose |
 |---|---|
-| `scopecraft doctor [--project-dir DIR]` | Check config, LM Studio reachability, proxy status, API key env var present (name only, never print the value), vault freshness, git, optional tools, and the project registry (paths that no longer exist); print fixes; exit 1 on any failure. Built in M1: Python, config, git, LM Studio (`GET /models`, is `local.model` served), key variable, redaction profile, current project (valid, registered), registry. Added in M2: vault freshness (manifest `checkedAt` against `docs.syncWarnAfterDays`). Added in M3: search index (exists, built for the current settings, docs note count matches the vault). Added in M4: proxy status (`GET /health` on `proxy.listen`: running and the same version as the CLI; not running is a warning). and LM Studio's loaded context (`/api/v0/models`: warn when `local.model` is not loaded or its `loaded_context_length` is below `local.maxContextTokens`; servers without that endpoint are not checked). Added later: cloud model probes (M6), OpenCode provider check (M7/M8) |
+| `scopecraft doctor [--project-dir DIR]` | Check config, LM Studio reachability, proxy status, API key env var present (name only, never print the value), vault freshness, git, optional tools, and the project registry (paths that no longer exist); print fixes; exit 1 on any failure. Built in M1: Python, config, git, LM Studio (`GET /models`, is `local.model` served), key variable, redaction profile, current project (valid, registered), registry. Added in M2: vault freshness (manifest `checkedAt` against `docs.syncWarnAfterDays`). Added in M3: search index (exists, built for the current settings, docs note count matches the vault). Added in M4: proxy status (`GET /health` on `proxy.listen`: running and the same version as the CLI; not running is a warning). and LM Studio's loaded context (`/api/v0/models`: warn when `local.model` is not loaded or its `loaded_context_length` is below `local.maxContextTokens`; servers without that endpoint are not checked). Added in M5: the redaction profile is parsed and validated (invalid is a failure; missing stays a warning). Added later: cloud model probes (M6), OpenCode provider check (M7/M8) |
 | `scopecraft init` | Ask for the project settings and write `.scopecraft/project.json` with a new `projectId`; register the project in `~/.scopecraft/projects.json`; create the state file; create the mind map in the Obsidian vault (with the cloud-sync warning from 7.7); print (or offer to write) the project's OpenCode config: the provider entry for the project URL (6a) plus the trimmed `policies` and `permissions` from 7.9; offer to copy `templates/AGENTS.md` into the project as `AGENTS.md` if absent; remind about `.gitignore`. Rerunning it on an initialized project shows the current settings and lets the user change them, keeping `projectId` |
 | `scopecraft vault sync` | Build/update vault and update its search index (7.1) |
 | `scopecraft vault reindex [--release R]` | Rebuild the search index from files on disk, including `custom/` (7.2) |
@@ -466,7 +468,7 @@ Rules: never send before an explicit approval when the setting is on; the approv
 | `scopecraft proxy start [--allow-non-loopback]` | Run the proxy in the foreground until Ctrl-C; prints the listen address and the project URL format, warns if LM Studio does not serve `local.model`, and exits with a clear error if the port is taken (7.3) |
 | `scopecraft state add` | Append a state entry and regenerate the mind map (7.7) |
 | `scopecraft mindmap update` | Regenerate the Obsidian Canvas mind map from the state file |
-| `scopecraft redact-preview <file>` | Show what would be sent to the cloud |
+| `scopecraft redact-preview <file> [--project-dir DIR]` | Show what would be sent to the cloud for a file, using the project's profile and map; changes nothing (7.6) |
 
 All commands: clear errors, non-zero exit codes on failure, `--help` text, and no stack traces for expected errors.
 

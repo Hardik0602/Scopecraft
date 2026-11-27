@@ -99,7 +99,7 @@ The documentation lives in a folder per release and is managed by the sync comma
 * **Secrets stay out of files.** API keys are read from an environment variable set only where the proxy runs (or from the system keychain), never stored in config or committed to git. Your company-specific redaction terms live in `~/.scopecraft/`, outside any repository.
 * **Project mind maps share your Obsidian vault.** They contain project decisions, so for confidential projects do not keep that vault in a cloud-synced folder, or write the maps to a separate vault with a config setting.
 
-**What redaction cannot do.** Redaction hides names and secrets. It cannot hide *proprietary business logic*, because the logic itself is what the model needs to read. For work where the logic is the confidential part, keep the project local-only. Redaction reduces risk; it does not guarantee zero leakage.
+**What redaction cannot do.** Redaction hides names and secrets. It cannot hide *proprietary business logic*, because the logic itself is what the model needs to read. For work where the logic is the confidential part, keep the project local-only. Redaction reduces risk; it does not guarantee zero leakage. Only text can be checked: a request that contains images, audio, video or attached files is never sent to the cloud, and neither is one whose tool names contain a confidential name (unless that exact name is in the profile's allowlist).
 
 ## 7. Requirements and Setup (planned)
 
@@ -111,7 +111,7 @@ The documentation lives in a folder per release and is managed by the sync comma
 **One-time setup, in order**
 1. Install the tools above.
 2. Download the local model named in `local.model` (default Gemma 4 26B A4B; Qwen2.5 Coder 14B if memory is tight) in LM Studio, load it with a context length of at least `local.maxContextTokens` (default 16384), and start its local server.
-3. Create the config file (`~/.scopecraft/config.yaml`) and set `instance.release`.
+3. Create the config file (`~/.scopecraft/config.yaml`) and set `instance.release`. Create the redaction profile (`~/.scopecraft/redaction/default.yaml`) from `redaction/default.example.yaml` and add your company terms; check it with `scopecraft redact-preview <file>`.
 4. If using a cloud model, create an API key (for Groq, at console.groq.com/keys), store it in the Keychain or load it only in the terminal where the proxy runs (not in your shell profile), and put the variable's name in the config.
 5. Run `scopecraft vault sync` to build the documentation vault and its search index for your release, then open that folder as a vault in Obsidian.
 6. Start the proxy with `scopecraft proxy start` in its own terminal; it runs until Ctrl-C, listens only on 127.0.0.1 by default, and prints one metadata-only line per request.

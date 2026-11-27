@@ -163,6 +163,7 @@ The skills replace these prompts. Use the prompts only if a skill does not load.
 - **Change release:** edit `instance.release` in `~/.scopecraft/config.yaml`, then `scopecraft vault sync`.
 - **Add your own knowledge:** put notes in `<vault>/custom/`, then `scopecraft vault reindex`. Check what the assistant will find with `scopecraft vault search "<words>"`.
 - **Leave out parts of the official docs:** set `docs.exclude`, then `scopecraft vault sync`.
+- **Check what the cloud would see:** `scopecraft redact-preview <file>` in the project folder (after editing the redaction profile, too).
 - **Monthly:** `scopecraft vault sync`; `scopecraft doctor` warns when the vault is old.
 - **Cloud model changes:** edit `cloud.model` and `fallbackModels` in the config after a direct test call works.
 

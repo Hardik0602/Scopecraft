@@ -55,7 +55,7 @@ cloud:
 
 redaction:
   defaultProfile: ~/.scopecraft/redaction/default.yaml   # holds your company terms; keep it out of any repo
-  secretsScan: true
+  secretsScan: true          # second-pass secrets scan before any cloud call; cannot be turned off (false is rejected)
 
 mindmap:
   outputDir: ""               # blank = <docs.vaultPath>/projects ; set another folder to keep confidential maps out of a synced vault

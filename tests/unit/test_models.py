@@ -86,6 +86,13 @@ def test_fail_closed_cannot_be_disabled() -> None:
     assert "cloud.failClosed" in _error_locs(exc)
 
 
+def test_secrets_scan_cannot_be_disabled() -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"redaction": {"secretsScan": False}})
+    assert "redaction.secretsScan" in _error_locs(exc)
+    assert _global({"redaction": {"secretsScan": True}}).redaction.secrets_scan is True
+
+
 def test_approval_mode_and_triggers_are_enums() -> None:
     with pytest.raises(ValidationError) as exc:
         _global({"cloud": {"approvalMode": "email"}})

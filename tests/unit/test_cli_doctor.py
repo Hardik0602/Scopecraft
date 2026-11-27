@@ -341,6 +341,27 @@ def test_missing_redaction_profile_warns(isolated_env: Path, tmp_path: Path) -> 
     assert checks["project"].status is Status.SKIP
 
 
+def test_valid_redaction_profile_is_ok(isolated_env: Path, tmp_path: Path) -> None:
+    profile = tmp_path / "profile.yaml"
+    profile.write_text("terms: [Acme Widgets]\ntermWords: [acme]\n")
+    config = GlobalConfig.model_validate({"redaction": {"defaultProfile": str(profile)}})
+    checks = _by_name(doctor.check_project_and_profile(config, tmp_path))
+    assert checks["redaction profile"].status is Status.OK
+
+
+def test_invalid_redaction_profile_fails_without_echoing_values(
+    isolated_env: Path, tmp_path: Path
+) -> None:
+    profile = tmp_path / "profile.yaml"
+    profile.write_text("terms: [Initech, '']\ntermz: [Globex]\n")
+    config = GlobalConfig.model_validate({"redaction": {"defaultProfile": str(profile)}})
+    check = _by_name(doctor.check_project_and_profile(config, tmp_path))["redaction profile"]
+    assert check.status is Status.FAIL
+    assert "terms" in check.detail and "termz" in check.detail
+    assert "Initech" not in check.detail and "Globex" not in check.detail
+    assert "default.example.yaml" in check.fix
+
+
 def test_unregistered_project_warns(config_file: Path, tmp_path: Path) -> None:
     root = _project(tmp_path / "proj")
     checks = _by_name(doctor.check_project_and_profile(GlobalConfig(), root))

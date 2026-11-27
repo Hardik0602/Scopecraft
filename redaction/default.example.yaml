@@ -1,0 +1,80 @@
+# Scopecraft redaction profile (template).
+#
+# Copy to ~/.scopecraft/redaction/default.yaml (or the file named by a project's
+# redactionProfilePath) and replace the example names with your own. The real
+# profile holds company terms: keep it OUTSIDE any git repository.
+#
+# Before any cloud call the proxy replaces what this profile matches with
+# placeholders such as <TABLE_1>, <TERM_2>, <HOST_1>, and puts the originals back
+# in the reply. Secrets (keys, tokens, passwords, private keys) are always
+# replaced, whatever this file says, and a second scan blocks the call if any
+# survive. Check a profile with: scopecraft redact-preview <file>
+#
+# Redaction hides names and secrets, not your business logic: the shape of the
+# code still reaches the cloud model.
+
+version: 1
+
+# Phrases replaced wherever they appear (case-insensitive): company names,
+# product names, internal system names.
+terms:
+  - Acme Widgets
+  - Project Bluebird
+  - AcmeLink
+
+# Any identifier or word containing one of these is replaced: "acme" also covers
+# AcmeWidgetUtils, svc_acme_sync and acme-dev. At least 3 letters or digits.
+termWords:
+  - acme
+
+# Custom table and field names that do not start with a prefix below.
+tables: []
+fields: []
+
+# Names starting with these prefixes are treated as custom tables / scopes and
+# custom fields (x_acme_widget_order, u_acme_priority).
+tablePrefixes: [x_]
+fieldPrefixes: [u_]
+
+# Host names ending with these are replaced even outside a URL. Hosts inside
+# http(s) URLs are always replaced (detect.urlHosts).
+hostSuffixes:
+  - service-now.com
+  - acme.example
+
+detect:
+  urlHosts: true      # the host of every http:// or https:// URL
+  emails: true
+  ipAddresses: true
+  sysIds: true        # 32 lowercase hex characters
+  homePaths: true     # the user name in /Users/<name>, /home/<name>, C:\Users\<name>
+
+# Out-of-the-box names that are never replaced, so the model still understands
+# the platform. Compared exactly (case matters). Extend it when a rule above
+# catches a platform name, or a tool name that is not confidential.
+allowlist:
+  - incident
+  - task
+  - problem
+  - change_request
+  - sys_user
+  - sys_user_group
+  - sys_user_grmember
+  - sys_id
+  - cmdb_ci
+  - GlideRecord
+  - GlideRecordSecure
+  - GlideAggregate
+  - GlideAjax
+  - GlideDateTime
+  - GlideDuration
+  - GlideSchedule
+  - GlideSystem
+  - AbstractAjaxProcessor
+  - RESTMessageV2
+  - gs
+  - current
+  - previous
+  - g_form
+  - g_user
+  - g_scratchpad

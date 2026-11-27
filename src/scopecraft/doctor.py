@@ -27,6 +27,7 @@ from scopecraft import __version__
 from scopecraft.config.loader import ConfigError, effective_config, load_global, load_project
 from scopecraft.config.models import GlobalConfig, split_listen
 from scopecraft.config.registry import RegistryError, load_registry, stale_entries
+from scopecraft.redaction.profile import EXAMPLE_PROFILE_NAME, ProfileError, load_profile
 from scopecraft.util import paths
 from scopecraft.util.timeutil import parse_iso_utc
 from scopecraft.vault.index import (
@@ -416,14 +417,30 @@ def check_project_and_profile(config: GlobalConfig, project_dir: Path) -> list[C
 
     profile = effective.redaction_profile
     if profile.is_file():
-        checks.append(Check("redaction profile", Status.OK, str(profile)))
+        try:
+            load_profile(profile)
+            checks.append(Check("redaction profile", Status.OK, str(profile)))
+        except ProfileError as exc:
+            # Field paths and messages only; profile values are never echoed.
+            problems = "; ".join(
+                f"{p.field}: {p.message}" if p.field else p.message for p in exc.problems
+            )
+            checks.append(
+                Check(
+                    "redaction profile",
+                    Status.FAIL,
+                    f"{profile} is invalid: {problems}; cloud calls are blocked until it is fixed",
+                    f"compare it with {EXAMPLE_PROFILE_NAME}; check it with "
+                    "`scopecraft redact-preview <file>`",
+                )
+            )
     else:
         checks.append(
             Check(
                 "redaction profile",
                 Status.WARN,
                 f"{profile} not found; confidential projects cannot use the cloud without it",
-                "create it from redaction/default.example.yaml (outside any git repository)",
+                f"create it from {EXAMPLE_PROFILE_NAME} (outside any git repository)",
             )
         )
     for warning in effective.warnings:

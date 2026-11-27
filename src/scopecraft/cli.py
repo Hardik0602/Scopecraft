@@ -8,11 +8,12 @@ from typing import Annotated
 import typer
 
 from scopecraft import __version__
-from scopecraft.config.loader import ConfigError, load_global
+from scopecraft.config.loader import ConfigError, effective_config, load_global, load_project
 from scopecraft.config.models import GlobalConfig, split_listen
 from scopecraft.doctor import Status, check_local_server, run_doctor
 from scopecraft.mcp.server import run_stdio
 from scopecraft.proxy.app import TOKEN_HEADER, ProxyStartError, bind_socket, create_app, serve
+from scopecraft.redaction.engine import RedactionBlocked, preview_text
 from scopecraft.util import logging as sclog
 from scopecraft.vault.index import IndexSummary, SearchIndexError, rebuild_index
 from scopecraft.vault.layout import VaultError
@@ -72,6 +73,47 @@ def doctor(
     typer.echo(f"\n{failed} failed, {warned} warning(s).")
     if failed:
         raise typer.Exit(code=1)
+
+
+@app.command("redact-preview")
+def redact_preview(
+    file: Annotated[
+        Path,
+        typer.Argument(help="File to redact (a script, a note, a pasted payload).", dir_okay=False),
+    ],
+    project_dir: Annotated[
+        Path,
+        typer.Option(
+            "--project-dir",
+            help="Project whose profile and map to use (default: the current folder).",
+            file_okay=False,
+        ),
+    ] = Path(),
+) -> None:
+    """Show what a cloud call would send for FILE, after redaction. Changes nothing.
+
+    The redacted text goes to stdout; the summary (profile, map, placeholder counts)
+    goes to stderr. If the text would be blocked (for example a secret survived), the
+    reason is printed instead of the text and the exit code is 1.
+    """
+    config = _load_config()
+    try:
+        text = file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        typer.echo(f"Cannot read {file} ({exc.__class__.__name__}).", err=True)
+        raise typer.Exit(code=1) from None
+    effective = effective_config(config, load_project(project_dir))
+    try:
+        result = preview_text(text, effective)
+    except RedactionBlocked as exc:
+        typer.echo(f"Blocked ({exc.reason}): {exc}", err=True)
+        typer.echo("Nothing would be sent to the cloud.", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(result.text, nl=not result.text.endswith("\n"))
+    counts = ", ".join(f"{n} {kind}" for kind, n in sorted(result.counts.items())) or "nothing"
+    for note in result.notes:
+        typer.echo(note, err=True)
+    typer.echo(f"replaced: {counts}", err=True)
 
 
 vault_app = typer.Typer(
