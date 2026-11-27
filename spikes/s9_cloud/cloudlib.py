@@ -34,8 +34,10 @@ def get_key(provider: str, cfg: dict) -> str:
     name = cfg["keyEnv"]
     value = os.environ.get(name, "")
     if not value:
-        sys.exit(f"{name} is not set in this terminal. Export it here (from the Keychain) and rerun; "
-                 f"never run this with the real key inside Claude Code.")
+        sys.exit(
+            f"{name} is not set in this terminal. Export it here (from the Keychain) and rerun; "
+            f"never run this with the real key inside Claude Code."
+        )
     return value
 
 
@@ -86,21 +88,43 @@ class DailyBudget:
         return True
 
 
-def call(base_url: str, key: str, model: str, messages: list[dict], *, tools: list | None = None,
-         max_tokens: int = 1500, timeout: float = 180, extra: dict | None = None,
-         scrub: Scrubber, retries: int = 1) -> dict:
+def call(
+    base_url: str,
+    key: str,
+    model: str,
+    messages: list[dict],
+    *,
+    tools: list | None = None,
+    max_tokens: int = 1500,
+    timeout: float = 180,
+    extra: dict | None = None,
+    scrub: Scrubber,
+    retries: int = 1,
+) -> dict:
     """One non-streaming chat call with one retry on 429/5xx/timeout. Returns a plain dict."""
-    body: dict = {"model": model, "messages": messages, "max_tokens": max_tokens, "temperature": 0.2, **(extra or {})}
+    body: dict = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": 0.2,
+        **(extra or {}),
+    }
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
     data = json.dumps(body).encode()
     attempts = []
     for attempt in range(retries + 1):
-        req = urllib.request.Request(base_url.rstrip("/") + "/chat/completions", data=data, headers={
-            "Content-Type": "application/json", "Authorization": f"Bearer {key}",
-            # Cloudflare-fronted APIs (Groq) block Python's default "Python-urllib" agent with 403 / error 1010.
-            "User-Agent": USER_AGENT})
+        req = urllib.request.Request(
+            base_url.rstrip("/") + "/chat/completions",
+            data=data,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {key}",
+                # Cloudflare-fronted APIs (Groq) block Python's default "Python-urllib" agent with 403 / error 1010.
+                "User-Agent": USER_AGENT,
+            },
+        )
         t0 = time.monotonic()
         rec: dict = {"attempt": attempt + 1}
         try:
@@ -112,8 +136,13 @@ def call(base_url: str, key: str, model: str, messages: list[dict], *, tools: li
             msg = choice.get("message") or {}
             rec["text"] = msg.get("content") or ""
             rec["reasoning_chars"] = len(msg.get("reasoning_content") or msg.get("reasoning") or "")
-            rec["tool_calls"] = [{"name": c.get("function", {}).get("name"), "arguments": c.get("function", {}).get("arguments")}
-                                 for c in msg.get("tool_calls") or []]
+            rec["tool_calls"] = [
+                {
+                    "name": c.get("function", {}).get("name"),
+                    "arguments": c.get("function", {}).get("arguments"),
+                }
+                for c in msg.get("tool_calls") or []
+            ]
             rec["finish_reason"] = choice.get("finish_reason")
             rec["usage"] = payload.get("usage") or {}
             rec["served_by"] = payload.get("provider") or payload.get("model")

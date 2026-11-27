@@ -39,36 +39,70 @@ def tool_ok(expect: str | None, calls: list[dict]) -> bool:
 
 def burst(args, cfg, base, key, scrub, extra) -> int:
     if args.provider == "openrouter" and not args.force:
-        sys.exit("burst on OpenRouter spends the free daily quota; add --force if you really want it")
+        sys.exit(
+            "burst on OpenRouter spends the free daily quota; add --force if you really want it"
+        )
     rows, first_429 = [], None
     msgs = [{"role": "user", "content": "Reply with the single word: ok"}]
     t0 = time.monotonic()
     for i in range(args.burst):
-        r = cloudlib.call(base, key, args.model, msgs, max_tokens=5, timeout=60, extra=extra, scrub=scrub, retries=0)
-        rows.append({"i": i, "t_s": round(time.monotonic() - t0, 1), "status": r["status"], "latency_s": r["latency_s"],
-                     "retry_after": r.get("retry_after"), "error": r.get("error", "")[:200]})
+        r = cloudlib.call(
+            base,
+            key,
+            args.model,
+            msgs,
+            max_tokens=5,
+            timeout=60,
+            extra=extra,
+            scrub=scrub,
+            retries=0,
+        )
+        rows.append(
+            {
+                "i": i,
+                "t_s": round(time.monotonic() - t0, 1),
+                "status": r["status"],
+                "latency_s": r["latency_s"],
+                "retry_after": r.get("retry_after"),
+                "error": r.get("error", "")[:200],
+            }
+        )
         if r["status"] == 429 and first_429 is None:
             first_429 = i
         print(f"  burst #{i:<3} t={rows[-1]['t_s']:>6}s HTTP {r['status']} {r['latency_s']}s")
     path = cloudlib.OUT_DIR / f"burst-{args.provider}-{cloudlib.slug(args.model)}.jsonl"
     cloudlib.write_jsonl(path, rows)
-    print(f"first 429 at request #{first_429} of {args.burst} in {rows[-1]['t_s']} s" if first_429 is not None
-          else f"no 429 in {args.burst} requests over {rows[-1]['t_s']} s")
+    print(
+        f"first 429 at request #{first_429} of {args.burst} in {rows[-1]['t_s']} s"
+        if first_429 is not None
+        else f"no 429 in {args.burst} requests over {rows[-1]['t_s']} s"
+    )
     print(f"wrote {path}")
     return 0
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--provider", required=True, choices=sorted(k for k in cloudlib.load_providers() if not k.startswith("_")))
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument(
+        "--provider",
+        required=True,
+        choices=sorted(k for k in cloudlib.load_providers() if not k.startswith("_")),
+    )
     ap.add_argument("--model", required=True)
-    ap.add_argument("--base-url", help="override (used only for the dry run against the local stub)")
+    ap.add_argument(
+        "--base-url", help="override (used only for the dry run against the local stub)"
+    )
     ap.add_argument("--only", help="comma-separated prompt ids")
     ap.add_argument("--max-tokens", type=int, default=1500)
     ap.add_argument("--timeout", type=float, default=240)
     ap.add_argument("--burst", type=int, default=0)
     ap.add_argument("--force", action="store_true")
-    ap.add_argument("--label", help="suffix for the output files, so a rerun (e.g. with --max-tokens) keeps the first run")
+    ap.add_argument(
+        "--label",
+        help="suffix for the output files, so a rerun (e.g. with --max-tokens) keeps the first run",
+    )
     args = ap.parse_args()
 
     cfg = cloudlib.load_providers()[args.provider]
@@ -102,28 +136,67 @@ def main() -> int:
             print(f"stopping: daily free budget nearly used ({budget.used()} requests today)")
             break
         pacer.wait()
-        msgs = [{"role": "system", "content": spec["system"] + (" Use the tools when they help." if p["kind"] == "tool" else "")},
-                {"role": "user", "content": p["text"]}]
-        r = cloudlib.call(base, key, args.model, msgs, tools=spec["tools"] if p["kind"] == "tool" else None,
-                          max_tokens=args.max_tokens, timeout=args.timeout, extra=extra, scrub=scrub)
-        row = {"id": p["id"], "kind": p["kind"], "status": r["status"], "first_status": r["first_status"], "attempts": r["attempts"],
-               "latency_s": r["latency_s"], "max_tokens": args.max_tokens, "finish_reason": r.get("finish_reason"), "usage": r.get("usage"),
-               "reasoning_chars": r.get("reasoning_chars"), "tool_calls": r.get("tool_calls"), "error": r.get("error", ""),
-               "text": r.get("text", "")}
+        msgs = [
+            {
+                "role": "system",
+                "content": spec["system"]
+                + (" Use the tools when they help." if p["kind"] == "tool" else ""),
+            },
+            {"role": "user", "content": p["text"]},
+        ]
+        r = cloudlib.call(
+            base,
+            key,
+            args.model,
+            msgs,
+            tools=spec["tools"] if p["kind"] == "tool" else None,
+            max_tokens=args.max_tokens,
+            timeout=args.timeout,
+            extra=extra,
+            scrub=scrub,
+        )
+        row = {
+            "id": p["id"],
+            "kind": p["kind"],
+            "status": r["status"],
+            "first_status": r["first_status"],
+            "attempts": r["attempts"],
+            "latency_s": r["latency_s"],
+            "max_tokens": args.max_tokens,
+            "finish_reason": r.get("finish_reason"),
+            "usage": r.get("usage"),
+            "reasoning_chars": r.get("reasoning_chars"),
+            "tool_calls": r.get("tool_calls"),
+            "error": r.get("error", ""),
+            "text": r.get("text", ""),
+        }
         if p["kind"] == "tool":
             row["expect"] = p.get("expect")
-            row["tool_ok"] = r["status"] == 200 and tool_ok(p.get("expect"), r.get("tool_calls") or [])
+            row["tool_ok"] = r["status"] == 200 and tool_ok(
+                p.get("expect"), r.get("tool_calls") or []
+            )
         rows.append(row)
-        extra_info = f" tool_ok={row['tool_ok']} called={[c['name'] for c in row['tool_calls'] or []]}" if p["kind"] == "tool" else ""
-        print(f"  {p['id']:<16} HTTP {str(r['status']):<5} tries={r['attempts']} {r['latency_s']:>6}s "
-              f"out={(r.get('usage') or {}).get('completion_tokens', '?')}{extra_info} {row['error'][:90]}")
-        md.append(f"## {p['id']} ({p['kind']}, HTTP {r['status']}, {r['latency_s']} s)\n\n{p['text']}\n\n---\n\n"
-                  + (f"Tool calls: {json.dumps(row['tool_calls'])}\n\n" if row["tool_calls"] else "")
-                  + (row["text"] or f"(no text; error: {row['error']})") + "\n")
+        extra_info = (
+            f" tool_ok={row['tool_ok']} called={[c['name'] for c in row['tool_calls'] or []]}"
+            if p["kind"] == "tool"
+            else ""
+        )
+        print(
+            f"  {p['id']:<16} HTTP {str(r['status']):<5} tries={r['attempts']} {r['latency_s']:>6}s "
+            f"out={(r.get('usage') or {}).get('completion_tokens', '?')}{extra_info} {row['error'][:90]}"
+        )
+        md.append(
+            f"## {p['id']} ({p['kind']}, HTTP {r['status']}, {r['latency_s']} s)\n\n{p['text']}\n\n---\n\n"
+            + (f"Tool calls: {json.dumps(row['tool_calls'])}\n\n" if row["tool_calls"] else "")
+            + (row["text"] or f"(no text; error: {row['error']})")
+            + "\n"
+        )
         save()
     save()
-    print(f"wrote spikes/output/s9/run-{args.provider}-{s}.jsonl and answers-{args.provider}-{s}.md "
-          f"(requests today for {args.provider}: {budget.used()})")
+    print(
+        f"wrote spikes/output/s9/run-{args.provider}-{s}.jsonl and answers-{args.provider}-{s}.md "
+        f"(requests today for {args.provider}: {budget.used()})"
+    )
     return 0
 
 

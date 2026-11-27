@@ -66,7 +66,9 @@ def dir_size(path: Path) -> int:
 
 def list_branches() -> list[str]:
     out = run(["git", "ls-remote", "--heads", REPO_URL])
-    return sorted(line.split("refs/heads/", 1)[1] for line in out.splitlines() if "refs/heads/" in line)
+    return sorted(
+        line.split("refs/heads/", 1)[1] for line in out.splitlines() if "refs/heads/" in line
+    )
 
 
 def clone_or_refresh(branch: str, dest: Path) -> tuple[str, float]:
@@ -77,7 +79,19 @@ def clone_or_refresh(branch: str, dest: Path) -> tuple[str, float]:
         run(["git", "reset", "--hard", "FETCH_HEAD"], cwd=dest)
     else:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        run(["git", "clone", "--depth", "1", "--single-branch", "--branch", branch, REPO_URL, str(dest)])
+        run(
+            [
+                "git",
+                "clone",
+                "--depth",
+                "1",
+                "--single-branch",
+                "--branch",
+                branch,
+                REPO_URL,
+                str(dest),
+            ]
+        )
     sha = run(["git", "rev-parse", "HEAD"], cwd=dest).strip()
     return sha, time.monotonic() - start
 
@@ -103,7 +117,9 @@ def fts_query(q: str) -> str:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--release", default="brazil")
     ap.add_argument("--branch", help="override branch name (default: same as release)")
     ap.add_argument("--skip-vault-copy", action="store_true")
@@ -129,12 +145,21 @@ def main() -> None:
     # 3. Measurements
     md_root = clone / "markdown"
     if not md_root.is_dir():
-        sys.exit(f"no markdown/ folder in {clone}; top level: {sorted(p.name for p in clone.iterdir())}")
+        sys.exit(
+            f"no markdown/ folder in {clone}; top level: {sorted(p.name for p in clone.iterdir())}"
+        )
     md_files = sorted(md_root.rglob("*.md"))
     empty = [p for p in md_files if not p.read_text(encoding="utf-8", errors="replace").strip()]
-    per_top = Counter(p.relative_to(md_root).parts[0] if len(p.relative_to(md_root).parts) > 1 else "(root)" for p in md_files)
+    per_top = Counter(
+        p.relative_to(md_root).parts[0] if len(p.relative_to(md_root).parts) > 1 else "(root)"
+        for p in md_files
+    )
     md_bytes = sum(p.stat().st_size for p in md_files)
-    license_files = [p.name for p in clone.iterdir() if p.name.upper().startswith(("LICENSE", "COPYING", "NOTICE"))]
+    license_files = [
+        p.name
+        for p in clone.iterdir()
+        if p.name.upper().startswith(("LICENSE", "COPYING", "NOTICE"))
+    ]
     summary.update(
         clone_bytes_total=dir_size(clone),
         git_dir_bytes=dir_size(clone / ".git"),
@@ -143,7 +168,9 @@ def main() -> None:
         empty_files=len(empty),
         empty_rate=round(len(empty) / max(len(md_files), 1), 4),
         empty_examples=[str(p.relative_to(clone)) for p in empty[:10]],
-        other_files_under_markdown=sum(1 for p in md_root.rglob("*") if p.is_file() and p.suffix != ".md"),
+        other_files_under_markdown=sum(
+            1 for p in md_root.rglob("*") if p.is_file() and p.suffix != ".md"
+        ),
         top_level_folders=dict(per_top.most_common()),
         llms_txt=(clone / "llms.txt").exists(),
         llms_txt_bytes=(clone / "llms.txt").stat().st_size if (clone / "llms.txt").exists() else 0,
@@ -156,17 +183,29 @@ def main() -> None:
     db_path = OUT_DIR / "fts.sqlite"
     db_path.unlink(missing_ok=True)
     db = sqlite3.connect(db_path)
-    db.execute("CREATE VIRTUAL TABLE chunks USING fts5(path UNINDEXED, heading, body, tokenize='porter unicode61')")
+    db.execute(
+        "CREATE VIRTUAL TABLE chunks USING fts5(path UNINDEXED, heading, body, tokenize='porter unicode61')"
+    )
     t0 = time.monotonic()
     n_chunks = 0
     for p in md_files:
         rel = str(p.relative_to(clone))
-        rows = [(rel, h, b) for h, b in chunk_markdown(p.read_text(encoding="utf-8", errors="replace")) if b.strip() or h]
+        rows = [
+            (rel, h, b)
+            for h, b in chunk_markdown(p.read_text(encoding="utf-8", errors="replace"))
+            if b.strip() or h
+        ]
         db.executemany("INSERT INTO chunks VALUES (?, ?, ?)", rows)
         n_chunks += len(rows)
     db.commit()
-    summary.update(fts_chunks=n_chunks, fts_build_seconds=round(time.monotonic() - t0, 1), fts_db_bytes=db_path.stat().st_size)
-    print(f"FTS index: {n_chunks} chunks in {summary['fts_build_seconds']}s, {summary['fts_db_bytes'] / 1e6:.0f} MB")
+    summary.update(
+        fts_chunks=n_chunks,
+        fts_build_seconds=round(time.monotonic() - t0, 1),
+        fts_db_bytes=db_path.stat().st_size,
+    )
+    print(
+        f"FTS index: {n_chunks} chunks in {summary['fts_build_seconds']}s, {summary['fts_db_bytes'] / 1e6:.0f} MB"
+    )
 
     results = []
     for q in SAMPLE_QUERIES:
@@ -177,7 +216,13 @@ def main() -> None:
             (fts_query(q),),
         ).fetchall()
         ms = (time.monotonic() - t) * 1000
-        results.append({"query": q, "ms": round(ms, 1), "hits": [{"path": h[0], "heading": h[1], "score": h[2]} for h in hits]})
+        results.append(
+            {
+                "query": q,
+                "ms": round(ms, 1),
+                "hits": [{"path": h[0], "heading": h[1], "score": h[2]} for h in hits],
+            }
+        )
     summary["sample_searches"] = results
     db.close()
 

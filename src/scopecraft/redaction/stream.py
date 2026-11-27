@@ -26,6 +26,8 @@ from scopecraft.redaction.mapping import (
     RedactionMap,
 )
 
+#: Text fields of a streamed delta that may carry placeholders back to the agent.
+_TEXT_DELTA_FIELDS = ("content", "refusal", "reasoning", "reasoning_content")
 _ENVELOPE_KEYS = ("id", "object", "created", "model", "system_fingerprint")
 _BODY_PREFIX_RE = re.compile(r"[A-Z]{0,10}(?:_[0-9]{0,9})?")
 
@@ -153,8 +155,9 @@ class ChunkRestorer:
         return chunk
 
     def _restore_delta(self, index: Any, delta: dict[str, Any]) -> None:
-        if isinstance(delta.get("content"), str):
-            delta["content"] = self._field((index, "content")).feed(delta["content"])
+        for name in _TEXT_DELTA_FIELDS:
+            if isinstance(delta.get(name), str):
+                delta[name] = self._field((index, name)).feed(delta[name])
         for position, call in enumerate(delta.get("tool_calls") or []):
             if not isinstance(call, dict) or not isinstance(call.get("function"), dict):
                 continue
@@ -173,8 +176,8 @@ class ChunkRestorer:
             if key[0] != index or not restorer.pending:
                 continue
             text = restorer.flush()
-            if key[1] == "content":
-                delta["content"] = (delta.get("content") or "") + text
+            if key[1] in _TEXT_DELTA_FIELDS:
+                delta[key[1]] = (delta.get(key[1]) or "") + text
             else:
                 _, _, call_index, name = key
                 calls = delta.setdefault("tool_calls", [])

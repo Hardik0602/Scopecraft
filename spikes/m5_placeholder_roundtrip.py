@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """M5 step 8 (Q6): which placeholder format survives a model edit best?
 
-Throwaway spike, not product code. It redacts synthetic corpus scripts with the real
-engine, sends edit tasks to an OpenAI-compatible model once per placeholder format,
+Throwaway spike, not product code. DO NOT reuse it as a pattern: it calls a model
+endpoint directly and redacts with `TextRedactor` only (no payload walk, no second
+pass); only the proxy may send to the cloud, through `redact_for_cloud` (M6). It
+redacts synthetic corpus scripts with the real engine, sends edit tasks to an OpenAI-compatible model once per placeholder format,
 and scores what came back:
 
   angle   <TABLE_1>     (guide 7.6; reads as an XML tag, so redacted Jelly is invalid)

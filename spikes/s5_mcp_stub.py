@@ -56,7 +56,12 @@ TOOL = {
 def log(record: dict) -> None:
     LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     with LOG_PATH.open("a", encoding="utf-8") as f:
-        f.write(json.dumps({"ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), **record}) + "\n")
+        f.write(
+            json.dumps(
+                {"ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), **record}
+            )
+            + "\n"
+        )
 
 
 def search(query: str, k: int) -> str:
@@ -98,7 +103,11 @@ def handle(msg: dict) -> dict | None:
         result = {"tools": [TOOL]}
     elif method == "tools/call":
         if params.get("name") != TOOL["name"]:
-            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"unknown tool {params.get('name')}"}}
+            return {
+                "jsonrpc": "2.0",
+                "id": mid,
+                "error": {"code": -32602, "message": f"unknown tool {params.get('name')}"},
+            }
         args = params.get("arguments") or {}
         try:
             k = max(1, min(5, int(args.get("k", 3))))
@@ -107,7 +116,11 @@ def handle(msg: dict) -> dict | None:
             text, is_error = f"search_vault failed: {e}", True
         result = {"content": [{"type": "text", "text": text}], "isError": is_error}
     else:
-        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"method not found: {method}"}}
+        return {
+            "jsonrpc": "2.0",
+            "id": mid,
+            "error": {"code": -32601, "message": f"method not found: {method}"},
+        }
     return {"jsonrpc": "2.0", "id": mid, "result": result}
 
 
@@ -120,7 +133,11 @@ def main() -> None:
         try:
             msg = json.loads(line)
         except json.JSONDecodeError:
-            resp: dict | None = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
+            resp: dict | None = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": "parse error"},
+            }
         else:
             log({"event": "recv", "method": msg.get("method"), "params": msg.get("params")})
             resp = handle(msg)

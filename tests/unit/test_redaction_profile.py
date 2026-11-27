@@ -51,7 +51,7 @@ def test_missing_file_is_an_error_with_a_fix(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("text", "where"),
     [
-        ("termz: [Acme]", "termz"),
+        ("termz: [Acme]", "unknown key at the top level"),
         ("terms: Acme", "terms"),
         ("detect: {emails: 'yes'}", "detect.emails"),
         ("version: 2", "version"),

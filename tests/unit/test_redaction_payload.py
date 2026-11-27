@@ -116,8 +116,10 @@ def test_structure_is_kept() -> None:
     out = redact_payload(body, leak_profile(), RedactionMap())
     assert [m["role"] for m in out["messages"]] == [m["role"] for m in body["messages"]]
     call = out["messages"][2]["tool_calls"][0]
-    assert call["id"] == "call_Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z"
+    # Ids are renumbered per request and still pair the call with its result.
+    assert call["id"] == "call_1"
     assert out["messages"][3]["tool_call_id"] == call["id"]
+    assert "model" not in out  # the proxy sets the cloud model (M6)
     assert call["function"]["name"] == "read"
     args = json.loads(call["function"]["arguments"])  # still valid JSON
     assert args["filePath"] == "/Users/<USER_1>/<NAME_1>/br.js"

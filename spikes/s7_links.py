@@ -38,7 +38,9 @@ OUT_DIR = SPIKES / "output" / "s7"
 RAW_PREFIX = "https://raw.githubusercontent.com/ServiceNow/ServiceNowDocs/"
 
 # A markdown inline link; the URL ends at whitespace or the closing parenthesis.
-LINK_RE = re.compile(r"\]\((https://raw\.githubusercontent\.com/ServiceNow/ServiceNowDocs/[^)\s]+)\)")
+LINK_RE = re.compile(
+    r"\]\((https://raw\.githubusercontent\.com/ServiceNow/ServiceNowDocs/[^)\s]+)\)"
+)
 
 
 def relative_link(source_rel: str, target_rel: str, fragment: str) -> str:
@@ -66,7 +68,9 @@ def classify(url: str, branch: str, clone: Path) -> tuple[str, str | None, str]:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--release", default="brazil")
     ap.add_argument("--branch", help="default: same as release")
     ap.add_argument("--apply-to-vault-test", action="store_true")
@@ -112,7 +116,9 @@ def main() -> None:
                 return m.group(0)
             new = relative_link(source_rel, target, fragment)
             # Prove the relative link resolves back to the same file.
-            back = posixpath.normpath(posixpath.join(posixpath.dirname(source_rel), unquote(new.split("#")[0])))
+            back = posixpath.normpath(
+                posixpath.join(posixpath.dirname(source_rel), unquote(new.split("#")[0]))
+            )
             if back != target:
                 cats["roundtrip-failed"] += 1
                 return m.group(0)

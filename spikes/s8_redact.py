@@ -45,8 +45,17 @@ PROFILE = {
     "term_words": ["acme", "globex", "initech", "bluebird"],  # matched inside any token
     "host_suffixes": ["service-now.com", "service-now.example", "example.internal"],
     "allowlist": {
-        "incident", "task", "sys_user", "sys_id", "GlideRecord", "GlideAjax", "gs", "current",
-        "g_form", "AbstractAjaxProcessor", "RESTMessageV2",
+        "incident",
+        "task",
+        "sys_user",
+        "sys_id",
+        "GlideRecord",
+        "GlideAjax",
+        "gs",
+        "current",
+        "g_form",
+        "AbstractAjaxProcessor",
+        "RESTMessageV2",
     },
 }
 
@@ -54,13 +63,23 @@ PLACEHOLDER_RE = re.compile(r"<(?:TABLE|FIELD|TERM|NAME|HOST|SECRET|EMAIL|IP|SYS
 TOKEN_CHARS = r"A-Za-z0-9_$\-"
 
 SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("pem", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S)),
+    (
+        "pem",
+        re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
+    ),
     ("nvapi", re.compile(r"nvapi-[A-Za-z0-9_\-]{20,}")),
     ("bearer", re.compile(r"(?<=Bearer )[A-Za-z0-9._~+/=\-]{8,}")),
     ("basic", re.compile(r"(?<=Basic )[A-Za-z0-9+/=]{8,}")),
-    ("basic_auth_call", re.compile(r"setBasicAuth\(\s*(['\"])(?P<user>.*?)\1\s*,\s*(['\"])(?P<val>.*?)\3")),
-    ("assignment", re.compile(
-        r"(?i)\b(?:password|passwd|pwd|secret|client_secret|token|api[_-]?key|apikey)\b\s*[:=]\s*(['\"])(?P<val>[^'\"]+)\1")),
+    (
+        "basic_auth_call",
+        re.compile(r"setBasicAuth\(\s*(['\"])(?P<user>.*?)\1\s*,\s*(['\"])(?P<val>.*?)\3"),
+    ),
+    (
+        "assignment",
+        re.compile(
+            r"(?i)\b(?:password|passwd|pwd|secret|client_secret|token|api[_-]?key|apikey)\b\s*[:=]\s*(['\"])(?P<val>[^'\"]+)\1"
+        ),
+    ),
 ]
 # Second pass: anything long and key-like that is not a placeholder.
 GENERIC_SECRET_RE = re.compile(r"[A-Za-z0-9+/=_\-]{40,}")
@@ -69,6 +88,7 @@ GENERIC_SECRET_RE = re.compile(r"[A-Za-z0-9+/=_\-]{40,}")
 @dataclass
 class Mapping:
     """Reversible original <-> placeholder store for one project (in memory only)."""
+
     forward: dict[str, str] = field(default_factory=dict)
     counters: dict[str, int] = field(default_factory=dict)
 
@@ -95,8 +115,14 @@ class RedactionError(Exception):
     """Any failure here must block the cloud call."""
 
 
-def replace_group(pattern: re.Pattern[str], text: str, kind: str, mp: Mapping, group: str | int = 0,
-                  skip: Callable[[str], bool] = lambda s: False) -> tuple[str, int]:
+def replace_group(
+    pattern: re.Pattern[str],
+    text: str,
+    kind: str,
+    mp: Mapping,
+    group: str | int = 0,
+    skip: Callable[[str], bool] = lambda s: False,
+) -> tuple[str, int]:
     """Replace one capture group of every match with a placeholder."""
     count = 0
 
@@ -150,7 +176,9 @@ def redact(text: str, mp: Mapping) -> tuple[str, dict[str, int]]:
     step("field", re.compile(r"\bu_[a-z0-9]+(?:_[a-z0-9]+)*\b"), "FIELD")
     # 7. Any remaining token containing a company word (catches AcmeWidgetUtils, svc_globex_sync).
     words = "|".join(PROFILE["term_words"])
-    token_re = re.compile(rf"(?<![{TOKEN_CHARS}])[{TOKEN_CHARS}]*(?:{words})[{TOKEN_CHARS}]*(?![{TOKEN_CHARS}])", re.I)
+    token_re = re.compile(
+        rf"(?<![{TOKEN_CHARS}])[{TOKEN_CHARS}]*(?:{words})[{TOKEN_CHARS}]*(?![{TOKEN_CHARS}])", re.I
+    )
     text, n = replace_group(token_re, text, "NAME", mp, skip=lambda s: s in allow)
     counts["term_token"] = n
     return text, counts
@@ -158,9 +186,15 @@ def redact(text: str, mp: Mapping) -> tuple[str, dict[str, int]]:
 
 def second_pass(text: str) -> list[str]:
     """Return secret-like strings that survived redaction."""
-    hits = [f"{name}: {m.group(0)[:20]}" for name, pat in SECRET_PATTERNS for m in pat.finditer(text)
-            if not PLACEHOLDER_RE.fullmatch(m.group(m.re.groupindex and "val" or 0) if "val" in m.re.groupindex else m.group(0))
-            and not PLACEHOLDER_RE.search(m.group(0))]
+    hits = [
+        f"{name}: {m.group(0)[:20]}"
+        for name, pat in SECRET_PATTERNS
+        for m in pat.finditer(text)
+        if not PLACEHOLDER_RE.fullmatch(
+            m.group(m.re.groupindex and "val" or 0) if "val" in m.re.groupindex else m.group(0)
+        )
+        and not PLACEHOLDER_RE.search(m.group(0))
+    ]
     hits += [f"generic: {m.group(0)[:20]}" for m in GENERIC_SECRET_RE.finditer(text)]
     return hits
 
@@ -187,24 +221,35 @@ def main() -> int:
         s = seeds[name]
         low = out.lower()
         entry["replacements"] = {k: v for k, v in counts.items() if v}
-        entry["seed_leaks"] = [x for x in s["identifiers"] + s["terms"] + s["secrets"] if x.lower() in low]
+        entry["seed_leaks"] = [
+            x for x in s["identifiers"] + s["terms"] + s["secrets"] if x.lower() in low
+        ]
         entry["term_word_leaks"] = [w for w in PROFILE["term_words"] if w in low]
         entry["second_pass_hits"] = second_pass(out)
         entry["must_keep_lost"] = [k for k in s["must_keep"] if original.count(k) != out.count(k)]
         restored, unknown = mp.restore(out)
         entry["round_trip_exact"] = restored == original and not unknown
         report["files"][name] = entry
-        if entry["seed_leaks"] or entry["term_word_leaks"] or entry["second_pass_hits"] or not entry["round_trip_exact"]:
+        if (
+            entry["seed_leaks"]
+            or entry["term_word_leaks"]
+            or entry["second_pass_hits"]
+            or not entry["round_trip_exact"]
+        ):
             ok = False
 
     # Determinism: fresh map, same order, identical output.
     mp2 = Mapping()
-    report["deterministic"] = all(redact((CORPUS / n).read_text(), mp2)[0] == redacted_all[n] for n in sorted(redacted_all))
+    report["deterministic"] = all(
+        redact((CORPUS / n).read_text(), mp2)[0] == redacted_all[n] for n in sorted(redacted_all)
+    )
     ok &= report["deterministic"]
 
     # Fake model reply: placeholders inside a markdown code fence and Jelly; one unknown placeholder.
     ui = redacted_all.get("ui_page_acme_widget.xml", "")
-    reply = f"Here is the updated page:\n\n```xml\n{ui}```\n\nAlso check <TABLE_99> before deploying."
+    reply = (
+        f"Here is the updated page:\n\n```xml\n{ui}```\n\nAlso check <TABLE_99> before deploying."
+    )
     restored_reply, unknown = mp.restore(reply)
     expected = reply.replace(ui, (CORPUS / "ui_page_acme_widget.xml").read_text())
     report["reply_restore_exact"] = restored_reply == expected
@@ -221,8 +266,14 @@ def main() -> int:
         lines.append(f"{n}")
         for k, v in e.items():
             lines.append(f"    {k}: {v}")
-    for k in ("deterministic", "reply_restore_exact", "reply_unknown_placeholders", "placeholder_counts",
-              "placeholders_in_jelly_make_xml_invalid", "passed"):
+    for k in (
+        "deterministic",
+        "reply_restore_exact",
+        "reply_unknown_placeholders",
+        "placeholder_counts",
+        "placeholders_in_jelly_make_xml_invalid",
+        "passed",
+    ):
         lines.append(f"{k}: {report[k]}")
     (OUT_DIR / "report.txt").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))

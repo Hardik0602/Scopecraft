@@ -154,6 +154,16 @@ class RedactionProfile(ConfigModel):
                 "allowlist must not contain a name listed under tables or fields; "
                 "a listed name is always redacted"
             )
+        # The allowlist may override prefixes and termWords, never a term: a term is
+        # always redacted in text, and an allowlisted tool name is sent as it is.
+        for index, item in enumerate(self.allowlist):
+            for term in self.terms:
+                words = r"\s+".join(re.escape(w) for w in term.split())
+                if re.search(rf"(?<![A-Za-z0-9])(?:{words})(?![A-Za-z0-9])", item, re.I):
+                    raise ValueError(
+                        f"allowlist item {index} contains one of the terms; a term is "
+                        "always redacted, so remove the item or the term"
+                    )
         return self
 
 
@@ -177,7 +187,23 @@ def parse_profile(text: str, source: Path) -> RedactionProfile:
         return RedactionProfile.model_validate(data)
     except ValidationError as exc:
         hint = f"see {EXAMPLE_PROFILE_NAME} for the expected format"
-        raise ProfileError(source, problems_from_validation(exc, RedactionProfile, hint)) from None
+        problems = [
+            _hide_unknown_key(p) for p in problems_from_validation(exc, RedactionProfile, hint)
+        ]
+        raise ProfileError(source, problems) from None
+
+
+def _hide_unknown_key(problem: Problem) -> Problem:
+    """An unknown key's name is not shown: it may be a company term written as a key."""
+    if problem.message != "unknown key":
+        return problem
+    parent = problem.field.rpartition(".")[0] if "." in problem.field else ""
+    where = "" if parent else " at the top level"
+    return Problem(
+        parent,
+        f"unknown key{where} (its name is not shown, in case it is a company term)",
+        problem.hint,
+    )
 
 
 def load_profile(path: Path) -> RedactionProfile:

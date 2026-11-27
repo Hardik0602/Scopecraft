@@ -357,7 +357,8 @@ def test_invalid_redaction_profile_fails_without_echoing_values(
     config = GlobalConfig.model_validate({"redaction": {"defaultProfile": str(profile)}})
     check = _by_name(doctor.check_project_and_profile(config, tmp_path))["redaction profile"]
     assert check.status is Status.FAIL
-    assert "terms" in check.detail and "termz" in check.detail
+    assert "terms" in check.detail and "unknown key" in check.detail
+    assert "termz" not in check.detail  # unknown key names are not shown
     assert "Initech" not in check.detail and "Globex" not in check.detail
     assert "default.example.yaml" in check.fix
 

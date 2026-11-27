@@ -19,6 +19,7 @@ original text.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 from collections.abc import Callable, Mapping
@@ -86,8 +87,28 @@ _URL_HOST_RE = re.compile(
     r"\b[a-z][a-z0-9+.\-]*://(?:[^\s/@'\"<>]*@)?(?P<val>[A-Za-z0-9.\-]+|\[[0-9A-Fa-f:.]+\])",
     re.IGNORECASE,
 )
+_HOST_AFTER_AT_RE = re.compile(r"^@(?P<val>[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+)")
 _OCTET = r"(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
 _IPV4_RE = re.compile(rf"(?<![0-9.]){_OCTET}(?:\.{_OCTET}){{3}}(?![0-9.])")
+# IPv6 candidates (hex groups and colons, optional zone or embedded IPv4); each one is
+# checked with `ipaddress`, so times such as 10:30:00 or C++ `a::b` names do not count.
+_IPV6_CANDIDATE_RE = re.compile(
+    r"(?<![0-9A-Za-z:.])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f.]{0,15}(?:%[A-Za-z0-9]+)?"
+    r"(?![0-9A-Za-z:])"
+)
+
+
+def _is_ipv6(value: str) -> bool:
+    address = value.split("%", 1)[0]
+    if address == "::" or not any(c.isdigit() for c in address):
+        return False
+    try:
+        ipaddress.IPv6Address(address)
+    except ValueError:
+        return False
+    return True
+
+
 _SYS_ID_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{32}(?![0-9A-Za-z])")
 _HOME_RE = re.compile(
     r"(?:/Users/|/home/|\b[A-Za-z]:\\{1,2}Users\\{1,2})(?P<val>[^/\\\s'\"<>:;,]+)"
@@ -105,6 +126,7 @@ class _Rule:
     regex: re.Pattern[str]
     group: str | int = 0
     allowlisted: bool = True  # skip matches listed in the profile's allowlist
+    check: Callable[[str], bool] | None = None  # a match is replaced only if this is True
 
 
 def _alternation(values: list[str], *, spaces: bool = False) -> str:
@@ -131,6 +153,8 @@ def _build_rules(profile: RedactionProfile | None) -> list[_Rule]:
         rules.append(_Rule("email", "EMAIL", _EMAIL_RE))
     if detect.url_hosts:
         rules.append(_Rule("url host", "HOST", _URL_HOST_RE, "val"))
+        # After `scheme://<SECRET_n>@` the host starts a new text segment with `@`.
+        rules.append(_Rule("url host after credentials", "HOST", _HOST_AFTER_AT_RE, "val"))
     if profile.host_suffixes:
         suffixes = _alternation(profile.host_suffixes)
         rules.append(
@@ -145,6 +169,7 @@ def _build_rules(profile: RedactionProfile | None) -> list[_Rule]:
         )
     if detect.ip_addresses:
         rules.append(_Rule("ip", "IP", _IPV4_RE))
+        rules.append(_Rule("ipv6", "IP", _IPV6_CANDIDATE_RE, check=_is_ipv6))
     if detect.sys_ids:
         rules.append(_Rule("sys_id", "SYSID", _SYS_ID_RE))
     if detect.home_paths:
@@ -256,6 +281,8 @@ class TextRedactor:
                     continue
                 if rule.kind == "USER" and value in _SHARED_HOMES:
                     continue
+                if rule.check is not None and not rule.check(value):
+                    continue
                 found.append((match.start(rule.group), match.end(rule.group), rule.kind))
             return found
 
@@ -310,10 +337,23 @@ class _Visitor:
     def secret(self, value: str | int | float) -> Any:  # a value under a secret-named key
         raise NotImplementedError
 
+    def call_id(self, value: str) -> str:  # a tool-call id (`id`, `tool_call_id`)
+        raise NotImplementedError
+
 
 class _Redacting(_Visitor):
     def __init__(self, redactor: TextRedactor) -> None:
         self.redactor = redactor
+        self._call_ids: dict[str, str] = {}
+
+    def call_id(self, value: str) -> str:
+        # Ids come from the local model and are echoed back by the agent, so they could
+        # carry anything. They only have to match within one request (an assistant's
+        # tool call and the tool result answering it), so each distinct id becomes
+        # call_1, call_2, ... and nothing written into an id can leave.
+        if value not in self._call_ids:
+            self._call_ids[value] = f"call_{len(self._call_ids) + 1}"
+        return self._call_ids[value]
 
     def text(self, value: str) -> str:
         return self.redactor.redact(value)
@@ -359,6 +399,7 @@ class _Collecting(_Visitor):
 
     key = text
     name = text
+    call_id = text
 
     def secret(self, value: str | int | float) -> Any:
         if not (isinstance(value, str) and (value == "" or is_placeholder(value))):
@@ -406,7 +447,9 @@ def _walk_known(
         if not isinstance(k, str):
             raise _bad("a key is not text")
         if k in handlers:
-            out[k] = handlers[k](item, v)
+            result = handlers[k](item, v)
+            if result is not _DROP:
+                out[k] = result
         else:
             new_key = v.key(k)
             if new_key in out:
@@ -415,13 +458,49 @@ def _walk_known(
     return out
 
 
-def _keep_str(value: Any, _v: _Visitor) -> Any:
-    """A protocol field (role, id, type, model): kept as it is if it is a short string."""
-    if value is None or isinstance(value, bool | int | float):
-        return value
-    if not isinstance(value, str):
-        raise _bad("a protocol field is not text")
+# Protocol fields are never free text: each one is checked against what the chat
+# format allows, and anything else blocks. Nothing passes through them unredacted.
+ROLES = frozenset({"system", "developer", "user", "assistant", "tool", "function"})
+TOOL_CHOICE_WORDS = frozenset({"auto", "none", "required"})
+FUNCTION_CALL_WORDS = frozenset({"auto", "none"})
+#: Returned by a handler to leave the field out of the redacted request.
+_DROP = object()
+
+
+def _one_of(allowed: frozenset[str], what: str) -> Callable[[Any, _Visitor], Any]:
+    def check(value: Any, v: _Visitor) -> Any:
+        if not isinstance(value, str) or value not in allowed:
+            raise _bad(f"{what} is not one of: {', '.join(sorted(allowed))}")
+        return v.text(value)  # unchanged by redaction; seen by the second pass
+
+    return check
+
+
+_role = _one_of(ROLES, "a message role")
+_function_type = _one_of(frozenset({"function"}), "a tool type")
+
+
+def _call_id(value: Any, v: _Visitor) -> Any:
+    if not isinstance(value, str) or not value:
+        raise _bad("a tool call id is not text")
+    return v.call_id(value)
+
+
+def _index(value: Any, _v: _Visitor) -> Any:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise _bad("a tool call index is not a number")
     return value
+
+
+def _flag(value: Any, _v: _Visitor) -> Any:
+    if value is not None and not isinstance(value, bool):
+        raise _bad("a flag is not true or false")
+    return value
+
+
+def _drop(_value: Any, _v: _Visitor) -> Any:
+    """The request's `model`: the proxy chooses the cloud model (M6), so it is not sent."""
+    return _DROP
 
 
 def _name(value: Any, v: _Visitor) -> Any:
@@ -456,7 +535,7 @@ def _function_call(value: Any, v: _Visitor) -> Any:
 
 
 def _tool_call(value: Any, v: _Visitor) -> Any:
-    handlers = {"id": _keep_str, "type": _keep_str, "index": _keep_str, "function": _function_call}
+    handlers = {"id": _call_id, "type": _function_type, "index": _index, "function": _function_call}
     return _walk_known(value, v, handlers, "a tool call")
 
 
@@ -485,7 +564,11 @@ def _content_part(value: Any, v: _Visitor) -> Any:
     return _walk_known(
         value,
         v,
-        {"type": _keep_str, "text": _text_or_none, "refusal": _text_or_none},
+        {
+            "type": _one_of(ALLOWED_PART_TYPES, "a content part type"),
+            "text": _text_or_none,
+            "refusal": _text_or_none,
+        },
         "a content part",
     )
 
@@ -500,10 +583,10 @@ def _content(value: Any, v: _Visitor) -> Any:
 
 def _message(value: Any, v: _Visitor) -> Any:
     handlers = {
-        "role": _keep_str,
+        "role": _role,
         "content": _content,
         "name": _name,
-        "tool_call_id": _keep_str,
+        "tool_call_id": _call_id,
         "tool_calls": _list_of(_tool_call, "tool_calls"),
         "function_call": _function_call,
         "refusal": _text_or_none,
@@ -560,7 +643,7 @@ def _function_def(value: Any, v: _Visitor) -> Any:
         "name": _name,
         "description": _text_or_none,
         "parameters": lambda x, vis: _walk_schema(x, vis),
-        "strict": _keep_str,
+        "strict": _flag,
     }
     return _walk_known(value, v, handlers, "a function definition")
 
@@ -577,12 +660,14 @@ def _tool(value: Any, v: _Visitor) -> Any:
             REASON_UNSUPPORTED_CONTENT,
             f"the request offers a '{shown[:40]}' tool; only function tools can be redacted",
         )
-    return _walk_known(value, v, {"type": _keep_str, "function": _function_def}, "a tool")
+    return _walk_known(value, v, {"type": _function_type, "function": _function_def}, "a tool")
 
 
 def _tool_choice(value: Any, v: _Visitor) -> Any:
-    if value is None or isinstance(value, str):
-        return value  # "auto", "none", "required"
+    if value is None:
+        return value
+    if isinstance(value, str):
+        return _one_of(TOOL_CHOICE_WORDS, "tool_choice")(value, v)
     if isinstance(value, dict) and value.get("type", "function") != "function":
         raise RedactionBlocked(
             REASON_UNSUPPORTED_CONTENT, "tool_choice names a tool type other than function"
@@ -591,7 +676,7 @@ def _tool_choice(value: Any, v: _Visitor) -> Any:
         value,
         v,
         {
-            "type": _keep_str,
+            "type": _function_type,
             "function": lambda f, vis: _walk_known(f, vis, {"name": _name}, "a function"),
         },
         "tool_choice",
@@ -599,13 +684,15 @@ def _tool_choice(value: Any, v: _Visitor) -> Any:
 
 
 _BODY_HANDLERS: dict[str, Callable[[Any, _Visitor], Any]] = {
-    "model": _keep_str,
+    "model": _drop,
     "messages": _list_of(_message, "messages"),
     "tools": _list_of(_tool, "tools"),
     "functions": _list_of(_function_def, "functions"),
     "tool_choice": _tool_choice,
     "function_call": lambda x, vis: (
-        x if isinstance(x, str) else _walk_known(x, vis, {"name": _name}, "function_call")
+        _one_of(FUNCTION_CALL_WORDS, "function_call")(x, vis)
+        if isinstance(x, str)
+        else _walk_known(x, vis, {"name": _name}, "function_call")
     ),
 }
 

@@ -27,12 +27,13 @@ INDEX_FILE_SUFFIX = ".sqlite"
 
 
 def expand(path: str | os.PathLike[str]) -> Path:
-    """Expand `~` and environment variables and return an absolute path.
+    """Expand `~` and return an absolute path.
 
-    Symlinks are not resolved, so messages show the path the user wrote.
+    Environment variables are NOT expanded: a path written as `$GROQ_API_KEY` must
+    not turn a key into a path that error messages then print. Symlinks are not
+    resolved, so messages show the path the user wrote.
     """
-    text = os.path.expandvars(os.fspath(path))
-    return Path(text).expanduser().absolute()
+    return Path(os.fspath(path)).expanduser().absolute()
 
 
 def scopecraft_home() -> Path:

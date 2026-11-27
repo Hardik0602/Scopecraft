@@ -86,7 +86,7 @@ def test_protocol_positions_are_kept() -> None:
     body["model"] = "anything"
     body["messages"].append({"role": "tool", "tool_call_id": "call_1", "content": "ok"})
     out = _redact(body)
-    assert out["model"] == "anything"
+    assert "model" not in out
     assert out["messages"][0]["tool_calls"][0]["id"] == "call_1"
     assert out["messages"][0]["tool_calls"][0]["type"] == "function"
     assert out["messages"][1]["tool_call_id"] == "call_1"
@@ -557,3 +557,211 @@ def test_escaped_placeholder_needs_an_even_number_of_backslashes(
             f = FieldRestorer(mapping, json_escape=True, unknown=[])
             out = f.feed(arguments[:a]) + f.feed(arguments[a:b]) + f.feed(arguments[b:]) + f.flush()
             assert out == plain, (a, b)
+
+
+# === security review (2026-11-28, /security-review 43caf15..HEAD and 41a220f..HEAD) ====
+
+SEED = "Globex Corp x_acme_widget gsk_FAKE00000000000000000000000000000000000000"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"messages": [{"role": SEED, "content": "x"}]},
+        {"messages": [{"role": "user", "content": "x"}], "tool_choice": SEED},
+        {"messages": [{"role": "user", "content": "x"}], "function_call": SEED},
+        {
+            "messages": [
+                {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {"id": "c1", "type": SEED, "function": {"name": "edit", "arguments": "{}"}}
+                    ],
+                }
+            ]
+        },
+        {
+            "messages": [
+                {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": "c1",
+                            "type": "function",
+                            "index": SEED,
+                            "function": {"name": "e", "arguments": "{}"},
+                        }
+                    ],
+                }
+            ]
+        },
+        {
+            "messages": [{"role": "user", "content": "x"}],
+            "tools": [{"type": "function", "function": {"name": "e", "strict": SEED}}],
+        },
+        {"messages": [{"role": "user", "content": [{"type": SEED, "text": "x"}]}]},
+    ],
+)
+def test_protocol_fields_outside_their_allowed_values_block(body: dict[str, Any]) -> None:
+    with pytest.raises(RedactionBlocked) as exc:
+        _redact(body)
+    assert "Globex" not in str(exc.value) and "FAKE" not in str(exc.value)
+
+
+def test_tool_call_ids_are_renumbered_and_still_pair() -> None:
+    body = {
+        "model": SEED,
+        "messages": [
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": SEED,
+                        "type": "function",
+                        "function": {"name": "read", "arguments": "{}"},
+                    },
+                    {
+                        "id": "call_x",
+                        "type": "function",
+                        "function": {"name": "read", "arguments": "{}"},
+                    },
+                ],
+            },
+            {"role": "tool", "tool_call_id": SEED, "content": "a"},
+            {"role": "tool", "tool_call_id": "call_x", "content": "b"},
+        ],
+    }
+    out = _redact(body)
+    calls = out["messages"][0]["tool_calls"]
+    assert [c["id"] for c in calls] == ["call_1", "call_2"]
+    assert [m["tool_call_id"] for m in out["messages"][1:]] == ["call_1", "call_2"]
+    assert "model" not in out
+    wire = _wire(out)
+    assert "Globex" not in wire and "gsk_" not in wire and "x_acme" not in wire
+
+
+@pytest.mark.parametrize(
+    ("text", "secrets"),
+    [
+        ("https://svc_user:FAKE-pw-9!x@dev1.service-now.com/api", ["FAKE-pw-9!x", "svc_user"]),
+        ("https://admin:FAKEpw123@globex.example.internal/x", ["FAKEpw123"]),
+        ("r.setBasicAuth(this.user, 'FAKE-p@ss-007');", ["FAKE-p@ss-007"]),
+        ("r.setRequestHeader('Authorization', 'Basic ' + 'RkFLRTpGQUtF');", ["RkFLRTpGQUtF"]),
+        (
+            "var pw = 'FAKE-pw-1'; pass = 'FAKE-pw-2'; db_pass=FAKE-pw-3",
+            ["FAKE-pw-1", "FAKE-pw-2", "FAKE-pw-3"],
+        ),
+        (
+            "key = a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+            ["a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"],
+        ),
+        ("x = 'abcdefghijklmnopqrstuvwxyz012345abcd'", ["abcdefghijklmnopqrstuvwxyz012345abcd"]),
+        ("hmac = 'FAKE-h'; signature: FAKE-s; auth = 'FAKE-a'", ["FAKE-h", "FAKE-s", "FAKE-a"]),
+    ],
+)
+def test_new_secret_shapes_are_redacted_and_never_reach_the_map(
+    text: str, secrets: list[str]
+) -> None:
+    mapping = RedactionMap()
+    wire = _wire(_redact({"messages": [{"role": "user", "content": text}]}, mapping))
+    saved = _wire(mapping.to_json())
+    for secret in secrets:
+        assert secret not in wire
+        assert secret not in saved
+
+
+def test_url_host_after_credentials_is_still_redacted() -> None:
+    out = _redact(
+        {"messages": [{"role": "user", "content": "https://u:FAKE-p@globex.example.internal/x"}]}
+    )
+    assert out["messages"][0]["content"] == "https://<SECRET_1>@<HOST_1>/x"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "var bypass = 'ok'; compass = 'north';",
+        "author: John",
+        "sys a1a1a1a1b2b2b2b2c3c3c3c3d4d4d4d4",
+    ],
+)
+def test_words_containing_pass_and_sys_ids_are_not_secrets(text: str) -> None:
+    out = _redact({"messages": [{"role": "user", "content": text}]})["messages"][0]["content"]
+    assert "<SECRET_" not in out
+
+
+@pytest.mark.parametrize(
+    ("text", "hidden"),
+    [
+        ("host fe80::1ff:fe23:4567:890a down", "fe80::1ff:fe23:4567:890a"),
+        ("addr 2001:db8::1 here", "2001:db8::1"),
+        ("zone fe80::1%en0", "fe80::1%en0"),
+    ],
+)
+def test_ipv6_addresses_are_redacted(text: str, hidden: str) -> None:
+    out = _redact({"messages": [{"role": "user", "content": text}]})["messages"][0]["content"]
+    assert hidden not in out and "<IP_" in out
+
+
+@pytest.mark.parametrize("text", ["at 10:30:00 today", "std::vector a::b", "see ::"])
+def test_times_and_scope_operators_are_not_ipv6(text: str) -> None:
+    assert (
+        _redact({"messages": [{"role": "user", "content": text}]})["messages"][0]["content"] == text
+    )
+
+
+def test_streamed_reasoning_and_refusal_are_restored() -> None:
+    mapping = RedactionMap()
+    mapping.placeholder_for("TABLE", "x_acme_widget")
+    restorer = ChunkRestorer(mapping)
+    first = restorer.restore(
+        {
+            "choices": [
+                {"index": 0, "delta": {"reasoning_content": "use <TAB"}, "finish_reason": None}
+            ]
+        }
+    )
+    second = restorer.restore(
+        {
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "reasoning_content": "LE_1>",
+                        "reasoning": "<TABLE_1>",
+                        "refusal": "no <TABLE_1>",
+                    },
+                    "finish_reason": None,
+                }
+            ]
+        }
+    )
+    a, b = first["choices"][0]["delta"], second["choices"][0]["delta"]
+    assert a["reasoning_content"] + b["reasoning_content"] == "use x_acme_widget"
+    assert b["reasoning"] == "x_acme_widget" and b["refusal"] == "no x_acme_widget"
+
+
+def test_allowlist_cannot_contain_a_term() -> None:
+    from scopecraft.redaction.profile import ProfileError
+
+    with pytest.raises(ProfileError) as exc:
+        parse_profile("terms: [Globex]\nallowlist: [globex_lookup]\n", Path("profile.yaml"))
+    assert "contains one of the terms" in str(exc.value)
+    assert "globex" not in str(exc.value).lower().replace("profile.yaml", "")
+
+
+def test_unknown_profile_key_name_is_not_shown() -> None:
+    from scopecraft.redaction.profile import ProfileError
+
+    for text in ("Initech Secret Project: 1\n", "detect: {Initech: true}\n"):
+        with pytest.raises(ProfileError) as exc:
+            parse_profile(text, Path("profile.yaml"))
+        assert "Initech" not in str(exc.value) and "unknown key" in str(exc.value)
+
+
+def test_paths_do_not_expand_environment_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scopecraft.util.paths import expand
+
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_FAKE00000000000000000000000000000000000000")
+    assert "gsk_" not in str(expand("$GROQ_API_KEY/map.json"))
+    assert "gsk_" not in str(expand("${GROQ_API_KEY}"))

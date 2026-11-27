@@ -101,7 +101,8 @@ def test_zero_leaks_and_exact_round_trip(tmp_path: Path, name: str) -> None:
     unknown: list[str] = []
     restored = restore_value(result.payload, result.mapping, unknown)
     assert unknown == []
-    assert restored == body
+    # Everything comes back except `model`, which the proxy sets for the cloud (M6).
+    assert restored == {k: v for k, v in body.items() if k != "model"}
     assert restore_text(redacted_user, result.mapping) == original
 
     # Secrets never reach the map file.

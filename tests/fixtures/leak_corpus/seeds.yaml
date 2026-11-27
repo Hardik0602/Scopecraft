@@ -42,6 +42,12 @@
       "terms": ["Globex Corp"],
       "secrets": ["gsk_FAKE00000000000000000000000000000000000000000000000000", "AKIAFAKE000000000000"],
       "must_keep": ["brazil", "c_GlideAjaxAPI.md", "GROQ_API_KEY", "AWS_ACCESS_KEY_ID", "Obsidian/ServiceNowVault"]
+    },
+    "rest_acme_url_creds.js": {
+      "identifiers": ["svc_acme", "acme-dev.service-now.example", "fe80::1ff:fe23:4567:890a"],
+      "terms": [],
+      "secrets": ["FAKE-url-pw-9!x", "FAKE-p@ss-007", "RkFLRTpGQUtFLWI2NA==", "FAKE-pw-0010", "fa4efa4efa4efa4efa4efa4efa4efa4efa4efa4e"],
+      "must_keep": ["RESTMessageV2", "setBasicAuth", "incident", "gs"]
     }
   }
 }

@@ -70,7 +70,9 @@ def retrieve(db: sqlite3.Connection, query: str, k: int, chunk_chars: int) -> li
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--model", help="model id as the server lists it")
     ap.add_argument("--endpoint", default="http://127.0.0.1:1234/v1")
     ap.add_argument("--label", default="")
@@ -78,8 +80,14 @@ def main() -> int:
     ap.add_argument("--chunk-chars", type=int, default=2500)
     ap.add_argument("--max-tokens", type=int, default=1024)
     ap.add_argument("--timeout", type=float, default=900)
-    ap.add_argument("--show-retrieval", action="store_true", help="print the excerpts per question and exit")
-    ap.add_argument("--no-think", action="store_true", help="send reasoning_effort=none so hybrid models skip thinking")
+    ap.add_argument(
+        "--show-retrieval", action="store_true", help="print the excerpts per question and exit"
+    )
+    ap.add_argument(
+        "--no-think",
+        action="store_true",
+        help="send reasoning_effort=none so hybrid models skip thinking",
+    )
     ap.add_argument("--extra-body", help="JSON merged into every request body")
     args = ap.parse_args()
     bench.apply_thinking_options(args.no_think, args.extra_body)
@@ -90,7 +98,9 @@ def main() -> int:
 
     spec = json.loads((HERE / "prompts.json").read_text())
     db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
-    hits = {p["id"]: retrieve(db, QUERIES[p["id"]], args.k, args.chunk_chars) for p in spec["prompts"]}
+    hits = {
+        p["id"]: retrieve(db, QUERIES[p["id"]], args.k, args.chunk_chars) for p in spec["prompts"]
+    }
     db.close()
 
     if args.show_retrieval:
@@ -101,27 +111,59 @@ def main() -> int:
         return 0
 
     sys.stdout.reconfigure(line_buffering=True)
-    out = SPIKES / "output" / "s1" / ("rag-" + (args.label or datetime.now().strftime("%Y%m%d-%H%M%S")))
+    out = (
+        SPIKES
+        / "output"
+        / "s1"
+        / ("rag-" + (args.label or datetime.now().strftime("%Y%m%d-%H%M%S")))
+    )
     out.mkdir(parents=True, exist_ok=True)
     rows, md = [], []
     for p in spec["prompts"]:
-        excerpts = "\n\n".join(f"[{i}] {h['path']} — {h['heading']}\n{h['text']}" for i, h in enumerate(hits[p["id"]], 1))
+        excerpts = "\n\n".join(
+            f"[{i}] {h['path']} — {h['heading']}\n{h['text']}"
+            for i, h in enumerate(hits[p["id"]], 1)
+        )
         messages = [
-            {"role": "system", "content": spec["system"] + " Base API details on the documentation excerpts when they apply; do not invent methods."},
-            {"role": "user", "content": f"Documentation excerpts (official ServiceNow docs, release brazil):\n\n{excerpts}\n\nTask:\n{p['text']}"},
+            {
+                "role": "system",
+                "content": spec["system"]
+                + " Base API details on the documentation excerpts when they apply; do not invent methods.",
+            },
+            {
+                "role": "user",
+                "content": f"Documentation excerpts (official ServiceNow docs, release brazil):\n\n{excerpts}\n\nTask:\n{p['text']}",
+            },
         ]
         try:
-            r, err = stream_chat(args.endpoint, args.model, messages, args.max_tokens, args.timeout), ""
+            r, err = (
+                stream_chat(args.endpoint, args.model, messages, args.max_tokens, args.timeout),
+                "",
+            )
         except Exception as e:  # spike: record and continue
             r, err = {}, f"{type(e).__name__}: {e}"[:200]
         row = {"prompt_id": p["id"], **{k: v for k, v in r.items() if k != "answer"}, "error": err}
         rows.append(row)
-        print(f"{p['id']:<16} prompt={row.get('prompt_tokens','?'):>6} out={row.get('completion_tokens','?'):>5} "
-              f"answer@{row.get('t_answer_s','?')}s total={row.get('total_s','?')}s answer_chars={len(r.get('answer',''))} {err}")
+        print(
+            f"{p['id']:<16} prompt={row.get('prompt_tokens', '?'):>6} out={row.get('completion_tokens', '?'):>5} "
+            f"answer@{row.get('t_answer_s', '?')}s total={row.get('total_s', '?')}s answer_chars={len(r.get('answer', ''))} {err}"
+        )
         paths = "\n".join(f"- {h['path']} — {h['heading']}" for h in hits[p["id"]])
-        md.append(f"### {p['id']} ({row.get('total_s')} s, {row.get('completion_tokens')} tokens)\n\n{p['text']}\n\nExcerpts:\n{paths}\n\n"
-                  f"#### Answer\n\n{r.get('answer', '(error: ' + err + ')')}\n")
-    fields = ["prompt_id", "prompt_tokens", "completion_tokens", "ttft_s", "t_answer_s", "gen_tps", "total_s", "reasoning_chars", "error"]
+        md.append(
+            f"### {p['id']} ({row.get('total_s')} s, {row.get('completion_tokens')} tokens)\n\n{p['text']}\n\nExcerpts:\n{paths}\n\n"
+            f"#### Answer\n\n{r.get('answer', '(error: ' + err + ')')}\n"
+        )
+    fields = [
+        "prompt_id",
+        "prompt_tokens",
+        "completion_tokens",
+        "ttft_s",
+        "t_answer_s",
+        "gen_tps",
+        "total_s",
+        "reasoning_chars",
+        "error",
+    ]
     with (out / "results.csv").open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
         w.writeheader()

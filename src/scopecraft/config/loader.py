@@ -391,7 +391,7 @@ def _cloud_decision(global_config: GlobalConfig, project: ProjectContext) -> tup
 
 def _resolve(setting: str, base: Path | None) -> Path:
     """Expand `~`; resolve a relative path against `base` (the project root)."""
-    expanded = Path(os.path.expandvars(setting)).expanduser()
+    expanded = Path(setting).expanduser()  # no $VAR expansion (see paths.expand)
     if not expanded.is_absolute() and base is not None:
         expanded = base / expanded
     return paths.expand(expanded)

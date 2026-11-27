@@ -83,8 +83,11 @@ CREDENTIAL_SHAPES: tuple[SecretPattern, ...] = (
 # Names whose quoted value is a secret: `password = "..."`, `"api_key": "..."`,
 # `client_secret: '...'`. A prefix is allowed (`client_secret`, `svcPassword`).
 CREDENTIAL_NAME_PATTERN = (
-    r"[A-Za-z0-9_$]*(?:password|passwd|passphrase|pwd|secret|secret[_-]?key|token|api[_-]?key|access[_-]?key"
-    r"|private[_-]?key|credentials?)"
+    r"(?:[A-Za-z0-9_$]*(?:password|passwd|passphrase|pwd|secret|secret[_-]?key|token"
+    r"|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|hmac|signature|auth)"
+    # `pw` and `pass` only as a whole name or after `_` (`db_pass`), never inside a
+    # word such as `bypass` or `compass`.
+    r"|(?:[A-Za-z0-9$]*_)?(?:pw|pass))"
 )
 _CREDENTIAL_NAME_RE = re.compile(rf"^{CREDENTIAL_NAME_PATTERN}$", re.IGNORECASE)
 
@@ -162,6 +165,31 @@ CONTEXT_PATTERNS: tuple[SecretPattern, ...] = (
             rf"\s*(?P<q2>{_Q})(?P<val2>[^'\"\r\n]{{1,500}})(?P=q2)"
         ),
     ),
+    # The password argument is secret whatever the user argument is (`this.user`).
+    SecretPattern(
+        "basic auth",
+        re.compile(
+            rf"setBasicAuth\(\s*[^,()\r\n]{{1,200}}?,\s*(?P<q>{_Q})(?P<val>[^'\"\r\n]{{1,500}})(?P=q)"
+        ),
+    ),
+    # A base64 credential concatenated after the word: `'Basic ' + 'RkFLRTpGQUtF'`.
+    SecretPattern(
+        "basic credentials",
+        re.compile(
+            rf"\bBasic\s*{_Q}\s*\+\s*(?P<q>{_Q})(?P<val>[A-Za-z0-9+/=]{{4,}})(?P=q)",
+            re.IGNORECASE,
+        ),
+    ),
+    # Credentials in a URL: `https://user:password@host/`. The user and password are
+    # one secret; the host is redacted by the host rules. Runs before the email rule,
+    # which would otherwise read `password@host` as an address.
+    SecretPattern(
+        "url credentials",
+        re.compile(
+            r"\b[a-z][a-z0-9+.\-]*://(?P<val>[^\s/@'\"<>:]{1,200}:[^\s/@'\"<>]{0,500})@",
+            re.IGNORECASE,
+        ),
+    ),
     SecretPattern(
         "auth header",
         re.compile(
@@ -237,8 +265,29 @@ def _specific_spans(text: str, *, include_detect_only: bool) -> Iterable[SecretS
 def _generic_spans(text: str) -> Iterable[SecretSpan]:
     """Spans of long opaque tokens that match no named shape."""
     for match in _GENERIC_TOKEN_IN_TEXT_RE.finditer(text):
-        if looks_like_generic_token(match.group(0)):
+        token = match.group(0)
+        if looks_like_generic_token(token):
             yield SecretSpan(match.start(), match.end(), GENERIC_KIND)
+    for match in _HEX_OR_LOWER_TOKEN_RE.finditer(text):
+        token = match.group(0)
+        if _is_hex_or_lower_secret(token):
+            yield SecretSpan(match.start(), match.end(), GENERIC_KIND)
+
+
+# Keys that are a single case: 40+ hex characters (HMAC, SHA keys) or 32+ lower-case
+# letters and digits mixed. A 32-character hex value is a ServiceNow sys_id (its own
+# rule, `detect.sysIds`), so it is not taken here.
+_HEX_OR_LOWER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_\-+=/])[A-Za-z0-9]{32,}(?![A-Za-z0-9_\-+=/])")
+_HEX_RE = re.compile(r"[0-9a-fA-F]+")
+
+
+def _is_hex_or_lower_secret(token: str) -> bool:
+    if _HEX_RE.fullmatch(token):
+        return len(token) >= 40
+    lower = token.islower() or token.isdigit()
+    has_digit = any(c.isdigit() for c in token)
+    has_letter = any(c.isalpha() for c in token)
+    return lower and has_digit and has_letter
 
 
 def _spans(text: str, *, include_detect_only: bool) -> list[SecretSpan]:

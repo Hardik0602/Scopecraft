@@ -69,7 +69,9 @@ def text_of(content: object) -> str:
 def summarize(body: dict) -> dict:
     msgs = body.get("messages") or []
     tools = body.get("tools") or []
-    system = "\n".join(text_of(m.get("content")) for m in msgs if m.get("role") in ("system", "developer"))
+    system = "\n".join(
+        text_of(m.get("content")) for m in msgs if m.get("role") in ("system", "developer")
+    )
     users = [text_of(m.get("content")) for m in msgs if m.get("role") == "user"]
     chars_msgs = len(json.dumps(msgs, ensure_ascii=False))
     chars_tools = len(json.dumps(tools, ensure_ascii=False))
@@ -102,7 +104,8 @@ def replay(body: dict, n: int) -> None:
     payload.update(model=ARGS.replay_model, max_tokens=1, stream=False)
     req = urllib.request.Request(
         ARGS.replay_to_lmstudio.rstrip("/") + "/chat/completions",
-        data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"},
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"},
     )
     rec: dict = {"ts": now(), "request_no": n}
     try:
@@ -175,8 +178,20 @@ class Handler(BaseHTTPRequestHandler):
         """Answer with one tool call instead of text (S5: proves OpenCode runs the tool and returns its result)."""
         base = {"id": f"chatcmpl-stub{n}", "created": int(time.time()), "model": MODEL_ID}
         if not rec["stream"]:
-            self._send_json(200, {**base, "object": "chat.completion", "choices": [{"index": 0, "finish_reason": "tool_calls",
-                            "message": {"role": "assistant", "content": None, "tool_calls": [call]}}]})
+            self._send_json(
+                200,
+                {
+                    **base,
+                    "object": "chat.completion",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "finish_reason": "tool_calls",
+                            "message": {"role": "assistant", "content": None, "tool_calls": [call]},
+                        }
+                    ],
+                },
+            )
             return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -189,19 +204,33 @@ class Handler(BaseHTTPRequestHandler):
             ({}, "tool_calls"),
         ]
         for delta, finish in deltas:
-            self.wfile.write(f"data: {json.dumps({**chunk, 'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}]})}\n\n".encode())
+            self.wfile.write(
+                f"data: {json.dumps({**chunk, 'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}]})}\n\n".encode()
+            )
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
 
     # ---- handlers ------------------------------------------------------
     def do_GET(self) -> None:
         pid, rest = self._route()
-        rec = {"ts": now(), "method": "GET", "path": self.path, "project_from_path": pid,
-               "project_from_header": self.headers.get(PROJECT_HEADER), "headers": self._headers_masked()}
+        rec = {
+            "ts": now(),
+            "method": "GET",
+            "path": self.path,
+            "project_from_path": pid,
+            "project_from_header": self.headers.get(PROJECT_HEADER),
+            "headers": self._headers_masked(),
+        }
         if rest == "/health":
             self._send_json(200, {"ok": True})
         elif rest == "/v1/models":
-            self._send_json(200, {"object": "list", "data": [{"id": MODEL_ID, "object": "model", "owned_by": "stub"}]})
+            self._send_json(
+                200,
+                {
+                    "object": "list",
+                    "data": [{"id": MODEL_ID, "object": "model", "owned_by": "stub"}],
+                },
+            )
         else:
             rec["unhandled"] = True
             self._send_json(404, {"error": {"message": f"stub: unhandled GET {rest}"}})
@@ -217,8 +246,15 @@ class Handler(BaseHTTPRequestHandler):
             n = COUNTER["n"]
         (OUT_DIR / "bodies").mkdir(exist_ok=True)
         (OUT_DIR / "bodies" / f"{n:04d}.json").write_bytes(raw)
-        rec: dict = {"ts": now(), "n": n, "method": "POST", "path": self.path, "project_from_path": pid,
-                     "project_from_header": self.headers.get(PROJECT_HEADER), "headers": self._headers_masked()}
+        rec: dict = {
+            "ts": now(),
+            "n": n,
+            "method": "POST",
+            "path": self.path,
+            "project_from_path": pid,
+            "project_from_header": self.headers.get(PROJECT_HEADER),
+            "headers": self._headers_masked(),
+        }
         try:
             body = json.loads(raw or b"{}")
         except json.JSONDecodeError:
@@ -234,9 +270,11 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         rec.update(summarize(body))
-        print(f"POST {self.path} #{n} project={pid or rec['project_from_header']} stream={rec['stream']} "
-              f"msgs={len(rec['roles'])} tools={rec['tool_count']} est_tokens={rec['est_tokens_total']} "
-              f"system='{rec['system_head'][:60]}'")
+        print(
+            f"POST {self.path} #{n} project={pid or rec['project_from_header']} stream={rec['stream']} "
+            f"msgs={len(rec['roles'])} tools={rec['tool_count']} est_tokens={rec['est_tokens_total']} "
+            f"system='{rec['system_head'][:60]}'"
+        )
         if ARGS.replay_to_lmstudio and COUNTER["replays"] < ARGS.replay_count:
             COUNTER["replays"] += 1
             threading.Thread(target=replay, args=(body, n), daemon=True).start()
@@ -246,7 +284,11 @@ class Handler(BaseHTTPRequestHandler):
         if ARGS.call_tool and not rec["tool_results"]:
             match = next((t for t in rec["tool_names"] if t and ARGS.call_tool in t), None)
             if match:
-                tool_call = {"id": f"call_stub{n}", "type": "function", "function": {"name": match, "arguments": ARGS.call_args}}
+                tool_call = {
+                    "id": f"call_stub{n}",
+                    "type": "function",
+                    "function": {"name": match, "arguments": ARGS.call_args},
+                }
                 rec["sent_tool_call"] = match
                 print(f"   #{n} answering with a tool call to {match}")
         if rec["tool_results"]:
@@ -264,23 +306,55 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 if ARGS.delay and not self._wait(rec, ARGS.keepalive):
                     return
-                base = {"id": f"chatcmpl-stub{n}", "object": "chat.completion.chunk", "created": int(time.time()), "model": MODEL_ID}
-                chunks = [{"role": "assistant", "content": ""}] + [{"content": w + " "} for w in reply.split()]
+                base = {
+                    "id": f"chatcmpl-stub{n}",
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": MODEL_ID,
+                }
+                chunks = [{"role": "assistant", "content": ""}] + [
+                    {"content": w + " "} for w in reply.split()
+                ]
                 for delta in chunks:
-                    self.wfile.write(f"data: {json.dumps({**base, 'choices': [{'index': 0, 'delta': delta, 'finish_reason': None}]})}\n\n".encode())
+                    self.wfile.write(
+                        f"data: {json.dumps({**base, 'choices': [{'index': 0, 'delta': delta, 'finish_reason': None}]})}\n\n".encode()
+                    )
                     self.wfile.flush()
-                final = {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-                         "usage": {"prompt_tokens": rec["est_tokens_total"], "completion_tokens": len(chunks), "total_tokens": rec["est_tokens_total"] + len(chunks)}}
+                final = {
+                    **base,
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                    "usage": {
+                        "prompt_tokens": rec["est_tokens_total"],
+                        "completion_tokens": len(chunks),
+                        "total_tokens": rec["est_tokens_total"] + len(chunks),
+                    },
+                }
                 self.wfile.write(f"data: {json.dumps(final)}\n\ndata: [DONE]\n\n".encode())
                 self.wfile.flush()
             else:
                 if ARGS.delay and not self._wait(rec, keepalive=False):
                     return
-                self._send_json(200, {
-                    "id": f"chatcmpl-stub{n}", "object": "chat.completion", "created": int(time.time()), "model": MODEL_ID,
-                    "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],
-                    "usage": {"prompt_tokens": rec["est_tokens_total"], "completion_tokens": 8, "total_tokens": rec["est_tokens_total"] + 8},
-                })
+                self._send_json(
+                    200,
+                    {
+                        "id": f"chatcmpl-stub{n}",
+                        "object": "chat.completion",
+                        "created": int(time.time()),
+                        "model": MODEL_ID,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": {"role": "assistant", "content": reply},
+                                "finish_reason": "stop",
+                            }
+                        ],
+                        "usage": {
+                            "prompt_tokens": rec["est_tokens_total"],
+                            "completion_tokens": 8,
+                            "total_tokens": rec["est_tokens_total"] + 8,
+                        },
+                    },
+                )
         except OSError as e:
             rec["client_gave_up_after_s"] = round(time.monotonic() - t0, 1)
             rec["write_error"] = type(e).__name__
@@ -292,23 +366,44 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     global ARGS
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--port", type=int, default=8787)
-    ap.add_argument("--delay", type=float, default=0, help="seconds to hold each chat response before the first byte")
-    ap.add_argument("--keepalive", action="store_true", help="send SSE comment pings while holding a streaming response")
+    ap.add_argument(
+        "--delay",
+        type=float,
+        default=0,
+        help="seconds to hold each chat response before the first byte",
+    )
+    ap.add_argument(
+        "--keepalive",
+        action="store_true",
+        help="send SSE comment pings while holding a streaming response",
+    )
     ap.add_argument("--keepalive-every", type=float, default=10)
     ap.add_argument("--replay-to-lmstudio", metavar="URL", help="e.g. http://127.0.0.1:1234/v1")
     ap.add_argument("--replay-model", help="LM Studio model id for the replay")
     ap.add_argument("--replay-count", type=int, default=3, help="how many chat requests to replay")
-    ap.add_argument("--call-tool", metavar="NAME", help="answer with a tool call to the first offered tool whose name contains NAME (S5)")
-    ap.add_argument("--call-args", default='{"query": "GlideRecord addQuery", "k": 2}', help="JSON arguments for --call-tool")
+    ap.add_argument(
+        "--call-tool",
+        metavar="NAME",
+        help="answer with a tool call to the first offered tool whose name contains NAME (S5)",
+    )
+    ap.add_argument(
+        "--call-args",
+        default='{"query": "GlideRecord addQuery", "k": 2}',
+        help="JSON arguments for --call-tool",
+    )
     ARGS = ap.parse_args()
     if ARGS.replay_to_lmstudio and not ARGS.replay_model:
         ap.error("--replay-to-lmstudio needs --replay-model")
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     sys.stdout.reconfigure(line_buffering=True)  # show each request at once, even when piped
     server = ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler)
-    print(f"S2 stub on http://127.0.0.1:{ARGS.port}  delay={ARGS.delay}s keepalive={ARGS.keepalive}  log={OUT_DIR / 'requests.jsonl'}")
+    print(
+        f"S2 stub on http://127.0.0.1:{ARGS.port}  delay={ARGS.delay}s keepalive={ARGS.keepalive}  log={OUT_DIR / 'requests.jsonl'}"
+    )
     try:
         server.serve_forever()
     except KeyboardInterrupt:
