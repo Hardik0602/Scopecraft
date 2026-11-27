@@ -187,17 +187,23 @@ def parse_profile(text: str, source: Path) -> RedactionProfile:
         return RedactionProfile.model_validate(data)
     except ValidationError as exc:
         hint = f"see {EXAMPLE_PROFILE_NAME} for the expected format"
+        problems = problems_from_validation(exc, RedactionProfile, hint)
+        # One problem per error, in order; unknown keys are rebuilt from the path parts
+        # so a dot inside the key cannot show part of its name.
         problems = [
-            _hide_unknown_key(p) for p in problems_from_validation(exc, RedactionProfile, hint)
+            _hide_unknown_key(problem, err["loc"]) if err["type"] == "extra_forbidden" else problem
+            for err, problem in zip(exc.errors(include_url=False), problems, strict=True)
         ]
         raise ProfileError(source, problems) from None
 
 
-def _hide_unknown_key(problem: Problem) -> Problem:
-    """An unknown key's name is not shown: it may be a company term written as a key."""
-    if problem.message != "unknown key":
-        return problem
-    parent = problem.field.rpartition(".")[0] if "." in problem.field else ""
+def _hide_unknown_key(problem: Problem, loc: tuple[int | str, ...]) -> Problem:
+    """An unknown key's name is not shown: it may be a company term written as a key.
+
+    The parent is taken from the path parts, never from the dotted string, so a key
+    such as `acme.internal.Initech` shows nothing of itself.
+    """
+    parent = ".".join(str(part) for part in loc[:-1])
     where = "" if parent else " at the top level"
     return Problem(
         parent,

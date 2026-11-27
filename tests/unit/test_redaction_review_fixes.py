@@ -765,3 +765,104 @@ def test_paths_do_not_expand_environment_variables(monkeypatch: pytest.MonkeyPat
     monkeypatch.setenv("GROQ_API_KEY", "gsk_FAKE00000000000000000000000000000000000000")
     assert "gsk_" not in str(expand("$GROQ_API_KEY/map.json"))
     assert "gsk_" not in str(expand("${GROQ_API_KEY}"))
+
+
+# === final security review (2026-11-28, /security-review a1e2e6b..HEAD) =================
+
+
+@pytest.mark.parametrize(
+    ("text", "hidden"),
+    [
+        ("server 10.1.2.3.", "10.1.2.3"),
+        ("server 10.1.2.3. Next", "10.1.2.3"),
+        ("relay fe80::1ff:fe23:4567:890a.", "fe80::1ff:fe23:4567:890a"),
+        ("relay 2001:db8::1.", "2001:db8::1"),
+        ("at fe80::1ff:fe23:4567:890a: x", "fe80::1ff:fe23:4567:890a"),
+        ("mapped ::ffff:10.1.2.3.", "10.1.2.3"),
+    ],
+)
+def test_ip_address_before_sentence_punctuation_is_redacted(text: str, hidden: str) -> None:
+    out = _redact({"messages": [{"role": "user", "content": text}]})["messages"][0]["content"]
+    assert hidden not in out
+    assert out.endswith((".", ". Next", ": x"))
+
+
+@pytest.mark.parametrize("text", ["v 1.2.3.4.5 x", "at 10:30:00.", "std::vector."])
+def test_version_strings_times_and_scope_operators_stay(text: str) -> None:
+    assert (
+        _redact({"messages": [{"role": "user", "content": text}]})["messages"][0]["content"] == text
+    )
+
+
+@pytest.mark.parametrize(
+    ("url", "password"),
+    [
+        ("https://svc:FAKE/pw9@globex.example.internal/x", "FAKE/pw9"),
+        ("https://svc:FAKE@pw9@globex.example.internal/x", "FAKE@pw9"),
+    ],
+)
+def test_url_password_with_slash_or_at_never_reaches_wire_or_map(url: str, password: str) -> None:
+    mapping = RedactionMap()
+    out = _redact({"messages": [{"role": "user", "content": url}]}, mapping)
+    assert out["messages"][0]["content"] == "https://<SECRET_1>@<HOST_1>/x"
+    saved = _wire(mapping.to_json())
+    for piece in password.replace("@", "/").split("/"):
+        assert piece not in saved
+    assert "svc" not in saved
+
+
+def test_host_port_path_with_an_email_is_not_credentials() -> None:
+    out = _redact(
+        {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": "https://acme-dev.service-now.example:8080/path/jane@acme.example",
+                }
+            ]
+        }
+    )
+    assert out["messages"][0]["content"] == "https://<HOST_1>:8080/path/<EMAIL_1>"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["k ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "secret_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"],
+)
+def test_upper_case_and_prefixed_hex_tokens_are_secrets(text: str) -> None:
+    out = _redact({"messages": [{"role": "user", "content": text}]})["messages"][0]["content"]
+    assert "<SECRET_1>" in out
+    assert "ABCDEFGHIJ" not in out and "a1b2c3d4e5f6" not in out
+
+
+def test_long_constant_names_are_not_secrets() -> None:
+    text = "MAX_RETRIES_FOR_THE_WIDGET_ORDER_QUEUE_2"
+    assert (
+        _redact({"messages": [{"role": "user", "content": text}]})["messages"][0]["content"] == text
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Initech.Corp: 1\n", "detect: {'acme.internal.Initech': true}\n", "a.b.Initech.c: 1\n"],
+)
+def test_dotted_unknown_key_shows_nothing_of_itself(text: str) -> None:
+    from scopecraft.redaction.profile import ProfileError
+
+    with pytest.raises(ProfileError) as exc:
+        parse_profile(text, Path("profile.yaml"))
+    message = str(exc.value)
+    for part in ("Initech", "acme", "internal", "Corp"):
+        assert part not in message
+
+
+def test_a_term_equal_to_a_role_does_not_break_requests() -> None:
+    profile = RedactionProfile.model_validate({"terms": ["user", "function"]})
+    body = {
+        "messages": [{"role": "user", "content": "hello user"}],
+        "tools": [{"type": "function", "function": {"name": "read", "parameters": {}}}],
+    }
+    out = redact_payload(body, profile, RedactionMap())
+    assert out["messages"][0]["role"] == "user"
+    assert out["messages"][0]["content"] == "hello <TERM_1>"
+    assert out["tools"][0]["type"] == "function"

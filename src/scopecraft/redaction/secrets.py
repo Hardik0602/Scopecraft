@@ -186,7 +186,12 @@ CONTEXT_PATTERNS: tuple[SecretPattern, ...] = (
     SecretPattern(
         "url credentials",
         re.compile(
-            r"\b[a-z][a-z0-9+.\-]*://(?P<val>[^\s/@'\"<>:]{1,200}:[^\s/@'\"<>]{0,500})@",
+            # The password runs to the LAST `@` before the host, so an unencoded `/`
+            # or `@` inside it cannot cut it short. `host:8080/path` (a port) is not a
+            # user and password.
+            r"\b[a-z][a-z0-9+.\-]*://"
+            r"(?P<val>[^\s/@'\"<>:]{1,200}:(?![0-9]+(?:[/?#\s]|$))[^\s'\"<>]{0,500}?)"
+            r"@(?=[A-Za-z0-9.\-]+(?:[:/?#\s'\"<>)\]]|$))",
             re.IGNORECASE,
         ),
     ),
@@ -272,22 +277,26 @@ def _generic_spans(text: str) -> Iterable[SecretSpan]:
         token = match.group(0)
         if _is_hex_or_lower_secret(token):
             yield SecretSpan(match.start(), match.end(), GENERIC_KIND)
+    for match in _PREFIXED_HEX_RE.finditer(text):
+        yield SecretSpan(match.start("val"), match.end("val"), GENERIC_KIND)
 
 
-# Keys that are a single case: 40+ hex characters (HMAC, SHA keys) or 32+ lower-case
-# letters and digits mixed. A 32-character hex value is a ServiceNow sys_id (its own
-# rule, `detect.sysIds`), so it is not taken here.
+# Keys that are a single case: 40+ hex characters (HMAC, SHA keys), also after a
+# prefix such as `secret_` or `key-`, or 32+ letters and digits mixed in one case
+# (lower or upper). A 32-character hex value is a ServiceNow sys_id (its own rule,
+# `detect.sysIds`), so it is not taken here.
 _HEX_OR_LOWER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_\-+=/])[A-Za-z0-9]{32,}(?![A-Za-z0-9_\-+=/])")
 _HEX_RE = re.compile(r"[0-9a-fA-F]+")
+_PREFIXED_HEX_RE = re.compile(r"[_\-](?P<val>[0-9a-fA-F]{40,})(?![0-9A-Za-z])")
 
 
 def _is_hex_or_lower_secret(token: str) -> bool:
     if _HEX_RE.fullmatch(token):
         return len(token) >= 40
-    lower = token.islower() or token.isdigit()
+    one_case = token.islower() or token.isupper()
     has_digit = any(c.isdigit() for c in token)
     has_letter = any(c.isalpha() for c in token)
-    return lower and has_digit and has_letter
+    return one_case and has_digit and has_letter
 
 
 def _spans(text: str, *, include_detect_only: bool) -> list[SecretSpan]:

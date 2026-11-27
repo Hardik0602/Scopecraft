@@ -89,12 +89,15 @@ _URL_HOST_RE = re.compile(
 )
 _HOST_AFTER_AT_RE = re.compile(r"^@(?P<val>[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+)")
 _OCTET = r"(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
-_IPV4_RE = re.compile(rf"(?<![0-9.]){_OCTET}(?:\.{_OCTET}){{3}}(?![0-9.])")
+# The lookahead lets a sentence end right after the address ("... to 10.1.2.3.").
+_IPV4_RE = re.compile(rf"(?<![0-9.]){_OCTET}(?:\.{_OCTET}){{3}}(?![0-9]|\.[0-9])")
 # IPv6 candidates (hex groups and colons, optional zone or embedded IPv4); each one is
 # checked with `ipaddress`, so times such as 10:30:00 or C++ `a::b` names do not count.
+# A candidate may end in a `.` or `:` of the surrounding sentence; `_ipv6_prefix`
+# trims those before the check, so "... fe80::1." and "fe80::1: x" are still found.
 _IPV6_CANDIDATE_RE = re.compile(
-    r"(?<![0-9A-Za-z:.])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f.]{0,15}(?:%[A-Za-z0-9]+)?"
-    r"(?![0-9A-Za-z:])"
+    r"(?<![0-9A-Za-z:.])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f.:]{0,16}(?:%[A-Za-z0-9]+)?"
+    r"(?![0-9A-Za-z])"
 )
 
 
@@ -107,6 +110,19 @@ def _is_ipv6(value: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _ipv6_prefix(value: str) -> int:
+    """Length of the IPv6 address at the start of `value` (0 if none): trailing `.`
+    and `:` from the sentence are dropped until the address checks out."""
+    end = len(value)
+    while end > 0:
+        if _is_ipv6(value[:end]):
+            return end
+        if value[end - 1] not in ".:":
+            return 0
+        end -= 1
+    return 0
 
 
 _SYS_ID_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{32}(?![0-9A-Za-z])")
@@ -126,7 +142,8 @@ class _Rule:
     regex: re.Pattern[str]
     group: str | int = 0
     allowlisted: bool = True  # skip matches listed in the profile's allowlist
-    check: Callable[[str], bool] | None = None  # a match is replaced only if this is True
+    # Returns how much of the match to replace (0 = none); default: all of it.
+    measure: Callable[[str], int] | None = None
 
 
 def _alternation(values: list[str], *, spaces: bool = False) -> str:
@@ -169,7 +186,7 @@ def _build_rules(profile: RedactionProfile | None) -> list[_Rule]:
         )
     if detect.ip_addresses:
         rules.append(_Rule("ip", "IP", _IPV4_RE))
-        rules.append(_Rule("ipv6", "IP", _IPV6_CANDIDATE_RE, check=_is_ipv6))
+        rules.append(_Rule("ipv6", "IP", _IPV6_CANDIDATE_RE, measure=_ipv6_prefix))
     if detect.sys_ids:
         rules.append(_Rule("sys_id", "SYSID", _SYS_ID_RE))
     if detect.home_paths:
@@ -281,9 +298,13 @@ class TextRedactor:
                     continue
                 if rule.kind == "USER" and value in _SHARED_HOMES:
                     continue
-                if rule.check is not None and not rule.check(value):
-                    continue
-                found.append((match.start(rule.group), match.end(rule.group), rule.kind))
+                start, end = match.start(rule.group), match.end(rule.group)
+                if rule.measure is not None:
+                    length = rule.measure(value)
+                    if length <= 0:
+                        continue
+                    end = start + length
+                found.append((start, end, rule.kind))
             return found
 
         return spans
@@ -340,11 +361,19 @@ class _Visitor:
     def call_id(self, value: str) -> str:  # a tool-call id (`id`, `tool_call_id`)
         raise NotImplementedError
 
+    def protocol(self, value: str) -> str:  # a checked protocol word (role, type, ...)
+        raise NotImplementedError
+
 
 class _Redacting(_Visitor):
     def __init__(self, redactor: TextRedactor) -> None:
         self.redactor = redactor
         self._call_ids: dict[str, str] = {}
+
+    def protocol(self, value: str) -> str:
+        # Already checked against a fixed set; redacting it (a profile term `user`)
+        # would turn a role into a placeholder and block every request.
+        return value
 
     def call_id(self, value: str) -> str:
         # Ids come from the local model and are echoed back by the agent, so they could
@@ -400,6 +429,7 @@ class _Collecting(_Visitor):
     key = text
     name = text
     call_id = text
+    protocol = text
 
     def secret(self, value: str | int | float) -> Any:
         if not (isinstance(value, str) and (value == "" or is_placeholder(value))):
@@ -471,7 +501,7 @@ def _one_of(allowed: frozenset[str], what: str) -> Callable[[Any, _Visitor], Any
     def check(value: Any, v: _Visitor) -> Any:
         if not isinstance(value, str) or value not in allowed:
             raise _bad(f"{what} is not one of: {', '.join(sorted(allowed))}")
-        return v.text(value)  # unchanged by redaction; seen by the second pass
+        return v.protocol(value)  # never redacted; seen by the second pass
 
     return check
 
@@ -720,9 +750,9 @@ def check_second_pass(payload: dict[str, Any]) -> None:
     """Block if anything secret-like is left in any string the cloud would see.
 
     Walks the payload the same way as the first pass and scans each string
-    separately: every key and value except protocol fields (ids, roles), which can
-    look like opaque tokens. A value under a secret-named key that is not a
-    placeholder also blocks.
+    separately: every key and value, including the protocol words (checked against
+    fixed sets) and the renumbered tool-call ids. A value under a secret-named key
+    that is not a placeholder also blocks.
     """
     collector = _Collecting()
     _walk_body(payload, collector)
