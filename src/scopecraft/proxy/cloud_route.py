@@ -220,6 +220,7 @@ async def _work(
     stream: bool,
     log_base: dict[str, FieldValue],
     timeout_seconds: int,
+    recheck: Callable[[], str],
     broadcast: Broadcast,
 ) -> None:
     """The shared work: approval, the cloud call, restore. Publishes items; never raises."""
@@ -247,6 +248,24 @@ async def _work(
         }[outcome]
         await broadcast.publish(Fail(403, code, message))
         log(status=403, reason=code)
+        return
+
+    # The project's settings may have changed while the user was deciding (for example
+    # `allowCloud: false`), so check them again right before anything is sent.
+    try:
+        block = recheck()
+    except Exception:
+        block = "project_invalid"
+    if block:
+        await broadcast.publish(
+            Fail(
+                403,
+                block,
+                "cloud use for this project changed while the request waited for approval "
+                f"(reason: {block}); nothing was sent.",
+            )
+        )
+        log(status=403, reason=block)
         return
 
     try:
@@ -323,8 +342,13 @@ async def run_cloud(
     headers: dict[str, str],
     meta: dict[str, FieldValue],
     start: float,
+    recheck: Callable[[], str] = lambda: "",
 ) -> Response:
-    """Serve one chat request through the cloud route (see the module docstring)."""
+    """Serve one chat request through the cloud route (see the module docstring).
+
+    `recheck` returns the cloud block code for the request's project as it is now
+    ("" when allowed); it runs again after approval, right before the send.
+    """
     stream = body.get("stream") is True
     meta = {**meta, "route": "cloud", "trigger": trigger, "stream": stream}
 
@@ -374,7 +398,7 @@ async def run_cloud(
     timeout = config.cloud.approval_timeout_seconds
 
     async def producer(broadcast: Broadcast) -> None:
-        await _work(runtime, prepared, info, models, stream, log_base, timeout, broadcast)
+        await _work(runtime, prepared, info, models, stream, log_base, timeout, recheck, broadcast)
 
     broadcast, joined = runtime.inflight.start(prepared.digest, producer)
     meta["joined"] = joined

@@ -134,7 +134,7 @@ def test_estimate_factor_comes_from_the_config(tmp_path: Path) -> None:
 def test_same_payload_same_digest_other_project_other_digest(eff: EffectiveConfig) -> None:
     a, b = prepare_sync(_body(), eff), prepare_sync(_body(), eff)
     assert a.digest == b.digest
-    assert payload_digest("globex-portal-9z8y", a.payload) != a.digest
+    assert payload_digest("globex-portal-9z8y", a.payload, a.mapping.fingerprint()) != a.digest
     assert prepare_sync(_body("something else"), eff).digest != a.digest
 
 
@@ -314,4 +314,22 @@ def test_stream_counts_unknown_placeholder_in_text(eff: EffectiveConfig) -> None
 
 def test_project_id_is_in_the_digest(eff: EffectiveConfig) -> None:
     prepared = prepare_sync(_body(), eff)
-    assert payload_digest(PROJECT_ID, prepared.payload) == prepared.digest
+    assert (
+        payload_digest(PROJECT_ID, prepared.payload, prepared.mapping.fingerprint())
+        == prepared.digest
+    )
+
+
+def test_requests_differing_only_in_a_secret_get_different_digests(eff: EffectiveConfig) -> None:
+    # Security review (M6): `<SECRET_n>` is numbered per request, so these redact to
+    # the same payload; sharing one digest would replay the first request's reply,
+    # restored with its secret, to the second session.
+    def body(secret: str) -> dict[str, Any]:
+        return _body(f'GROQ_API_KEY="{secret}" fails on x_acme_widget_order')
+
+    a = prepare_sync(body("gsk_FAKE" + "a" * 48), eff)
+    b = prepare_sync(body("gsk_FAKE" + "b" * 48), eff)
+    assert a.payload == b.payload
+    assert a.digest != b.digest
+    same = prepare_sync(body("gsk_FAKE" + "a" * 48), eff)
+    assert same.digest == a.digest  # a true duplicate still joins

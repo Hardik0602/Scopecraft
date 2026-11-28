@@ -3,8 +3,8 @@
 Each pending cloud request gets a page at `http://<proxy.listen>/approve/<id>`
 showing the same summary and exact redacted payload as the terminal mode, with
 Approve and Deny buttons. `GET /approve` lists the requests waiting. A macOS
-notification (and a line in the proxy's terminal) points to the page; it names
-the project id and the URL, never any content.
+notification points to the page (project id and URL only); the proxy's
+terminal shows the URL and the request's approval code.
 
 The page is served by the proxy on loopback only and protected in layers:
 
@@ -14,6 +14,10 @@ The page is served by the proxy on loopback only and protected in layers:
   `Origin` header naming the proxy itself (`http://127.0.0.1:<port>`,
   `localhost` or `[::1]`); a POST without `Origin`, or from any other page,
   changes nothing, so another web page in the browser cannot approve;
+* approving also needs the request's code, printed only in the proxy's
+  terminal. Any program running as the user can read the page and send any
+  `Origin`, but cannot read that terminal, so it cannot approve (security review
+  M6). Five wrong codes deny the request. Deny needs no code;
 * strict headers: a Content-Security-Policy that allows no scripts and no
   external resource of any kind (`default-src 'none'`, inline styles only,
   forms only to the proxy itself), no framing, no referrer, no caching;
@@ -45,6 +49,8 @@ from scopecraft.proxy.approval_terminal import safe_for_terminal
 
 #: Longest decision form body the proxy reads.
 MAX_FORM_BYTES = 4096
+#: Wrong approval codes allowed for one request; the next one denies it.
+MAX_CODE_ATTEMPTS = 5
 
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
@@ -95,11 +101,17 @@ def approval_page(pending: PendingApproval, seconds_left: int) -> HTMLResponse:
     models = ", then ".join(info.models)
 
     def form(decision: str, label: str) -> str:
+        code = (
+            "<label>Code from the proxy terminal: <input name=code required autocomplete=off "
+            "autocapitalize=characters spellcheck=false maxlength=12 size=8></label> "
+            if decision == "approve"
+            else ""
+        )
         return (
             f'<form method=post action="{action}">'
             f'<input type=hidden name=csrf value="{token}">'
             f'<input type=hidden name=decision value="{decision}">'
-            f'<button class="{decision}" type=submit>{label}</button></form>'
+            f'{code}<button class="{decision}" type=submit>{label}</button></form>'
         )
 
     body = (
@@ -183,6 +195,12 @@ async def _read_form(request: Request) -> dict[str, str] | None:
     return {key: values[0] for key, values in fields.items() if len(values) == 1}
 
 
+def _code_ok(given: str, expected: str) -> bool:
+    """Compare the typed code in constant time; case, spaces and dashes are ignored."""
+    cleaned = given.upper().replace(" ", "").replace("-", "")
+    return hmac.compare_digest(cleaned.encode(), expected.encode())
+
+
 async def decide(
     request: Request, queue: ApprovalQueue, approval_id: str, origins: frozenset[str]
 ) -> HTMLResponse:
@@ -201,6 +219,21 @@ async def decide(
     if decision not in {"approve", "deny"}:
         return _refused("The form named no decision.")
     approved = decision == "approve"
+    if approved and not _code_ok(form.get("code", ""), pending.code):
+        # The page itself is readable by any local program; the code is only in the
+        # proxy's terminal, so a wrong one means someone else may be trying.
+        pending.wrong_codes += 1
+        left = MAX_CODE_ATTEMPTS - pending.wrong_codes
+        if left <= 0:
+            queue.decide(approval_id, False)
+            return _refused(
+                f"The code was wrong {MAX_CODE_ATTEMPTS} times, so the request was denied and "
+                "nothing was sent."
+            )
+        return _refused(
+            "The code does not match the one in the proxy's terminal "
+            f"({left} attempt{'s' if left != 1 else ''} left)."
+        )
     if not queue.decide(approval_id, approved):
         return _gone()
     title = "Approved: sending" if approved else "Denied: nothing was sent"
@@ -270,7 +303,13 @@ def macos_notify(message: str) -> None:
 
 
 class WebApprover:
-    """Front end for `approvalMode: web`: tells the user where the page is."""
+    """Front end for `approvalMode: web`: tells the user where the page is.
+
+    The page URL and the approval code go to the proxy's terminal (stdout, not
+    stderr, which may be redirected to a log file other programs can read). The
+    macOS notification names only the project id and the URL, never the code:
+    notifications are stored where other programs of the same user can read them.
+    """
 
     def __init__(
         self,
@@ -283,7 +322,7 @@ class WebApprover:
         self._queue = queue
         self._base = base_url.rstrip("/")
         self._notify = notify
-        self._out = out or sys.stderr
+        self._out = out or sys.stdout
 
     def start(self) -> None:
         self._queue.add_front_end(self.on_new)
@@ -295,7 +334,8 @@ class WebApprover:
         url = self.url_for(pending)
         try:
             self._out.write(
-                f"cloud approval waiting for project {pending.info.project_id}: open {url}\n"
+                f"cloud approval waiting for project {pending.info.project_id}: open {url} "
+                f"and type the code {pending.code} to approve\n"
             )
             self._out.flush()
         except (OSError, ValueError):

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -151,6 +152,17 @@ class RedactionMap:
         }
         counters = {k: n for k, n in self._counters.items() if k not in EPHEMERAL_KINDS}
         return {"version": MAP_VERSION, "counters": counters, "entries": entries}
+
+    def fingerprint(self) -> str:
+        """A hash of every placeholder and its original (memory only; never logged).
+
+        Two requests whose redacted payloads are identical can still mean different
+        things: `<SECRET_n>` is numbered per request, so different secret values
+        redact to the same text. Code that treats identical payloads as the same
+        request must also compare this.
+        """
+        pairs = sorted(self._back.items())
+        return hashlib.sha256(json.dumps(pairs, ensure_ascii=False).encode()).hexdigest()
 
     def restricted_to(self, placeholders: set[str]) -> RedactionMap:
         """A read-only-use copy that knows only `placeholders`.

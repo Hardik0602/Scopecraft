@@ -819,3 +819,63 @@ def test_agents_template_stays_small() -> None:
     # It is sent with every request: at 16 KB (~4,000 tokens) the first OpenCode
     # request did not fit Groq's free 8,000 tokens a minute (M6 Mac check, Q9).
     assert len(TEMPLATE_AGENTS.read_bytes()) <= 7000
+
+
+# --- security review fixes (M6, d3498d2..HEAD) ------------------------------------------
+
+
+@pytest.mark.parametrize("site", ["cross-site", "same-site"])
+async def test_cloud_status_refuses_cross_site_fetches(
+    make: Callable[..., Proxy], site: str
+) -> None:
+    # A simple cross-site GET carries no Origin; Sec-Fetch-Site still marks it.
+    proxy = make(cloud_handlers=[_models_list(MAIN)])
+    async with proxy.client() as c:
+        r = await c.get("/cloud/status", headers={"Sec-Fetch-Site": site})
+        ok = await c.get("/cloud/status", headers={"Sec-Fetch-Site": "none"})
+    assert r.status_code == 403 and ok.status_code == 200
+    assert len(proxy.cloud.requests) == 1  # only the allowed call listed the models
+
+
+async def test_project_turned_off_during_approval_sends_nothing(
+    make: Callable[..., Proxy],
+) -> None:
+    proxy = make(answer=None)
+    async with proxy.client() as c:
+        task = asyncio.create_task(c.post(_url(), json=_chat(f"/cloud {CONFIDENTIAL}")))
+        while not proxy.approver.asked:
+            await asyncio.sleep(0.001)
+        # The user switches the project to local-only while the approval is open.
+        _write_project(proxy.root, PROJECT_ID, allowCloud=False)
+        proxy.runtime.approvals.decide(proxy.approver.asked[0].id, True)
+        r = await task
+    assert r.status_code == 403 and r.json()["error"]["code"] == "allow_cloud_false"
+    assert "nothing was sent" in r.json()["error"]["message"]
+    assert proxy.cloud.requests == []
+
+
+async def test_requests_differing_only_in_a_secret_are_not_joined(
+    make: Callable[..., Proxy],
+) -> None:
+    proxy = make(answer=None, cloud_handlers=[ok_cloud("Rotate <SECRET_1> now.")])
+    first = _chat('/cloud why does GROQ_API_KEY="gsk_FAKE' + "a" * 48 + '" fail?')
+    second = _chat('/cloud why does GROQ_API_KEY="gsk_FAKE' + "b" * 48 + '" fail?')
+    async with proxy.client() as c:
+        t1 = asyncio.create_task(c.post(_url(), json=first))
+        while len(proxy.approver.asked) < 1:
+            await asyncio.sleep(0.001)
+        t2 = asyncio.create_task(c.post(_url(), json=second))
+        for _ in range(2000):  # a joined request never asks: fail instead of hanging
+            if len(proxy.approver.asked) >= 2:
+                break
+            await asyncio.sleep(0.001)
+        if len(proxy.approver.asked) < 2:
+            t1.cancel()
+            t2.cancel()
+            pytest.fail("the second request joined the first one (one approval for two secrets)")
+        for pending in proxy.approver.asked:
+            proxy.runtime.approvals.decide(pending.id, True)
+        r1, r2 = await t1, await t2
+    assert len(proxy.cloud.requests) == 2
+    assert "a" * 48 in _content(r1) and "b" * 48 not in _content(r1)
+    assert "b" * 48 in _content(r2) and "a" * 48 not in _content(r2)

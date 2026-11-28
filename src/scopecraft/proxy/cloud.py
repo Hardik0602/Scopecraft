@@ -113,10 +113,15 @@ def check_map_ignored(effective: EffectiveConfig) -> None:
         raise blocked
 
 
-def payload_digest(project_id: str, payload: dict[str, Any]) -> str:
-    """A stable hash of one project's redacted payload (for approval de-duplication)."""
+def payload_digest(project_id: str, payload: dict[str, Any], restore_key: str = "") -> str:
+    """A stable hash of one project's request (for approval de-duplication, Q7).
+
+    `restore_key` is the request mapping's fingerprint: two requests that differ only
+    in a secret redact to the same payload (`<SECRET_n>` is numbered per request), and
+    must not share one reply, which is restored with the first request's secrets.
+    """
     canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(f"{project_id}\n{canonical}".encode()).hexdigest()
+    return hashlib.sha256(f"{project_id}\n{restore_key}\n{canonical}".encode()).hexdigest()
 
 
 def prepare_sync(body: dict[str, Any], effective: EffectiveConfig) -> PreparedCloud:
@@ -133,7 +138,7 @@ def prepare_sync(body: dict[str, Any], effective: EffectiveConfig) -> PreparedCl
         mapping=result.mapping,
         counts=result.counts,
         est_tokens=est,
-        digest=payload_digest(project_id, payload),
+        digest=payload_digest(project_id, payload, result.mapping.fingerprint()),
     )
 
 

@@ -82,8 +82,13 @@ async def _pending(s: Setup, **info: Any) -> tuple[asyncio.Task[str], PendingApp
     return task, s.queue.pending()[0]
 
 
-def _form(p: PendingApproval, decision: str, csrf: str | None = None) -> str:
-    return f"csrf={csrf if csrf is not None else p.csrf}&decision={decision}"
+def _form(
+    p: PendingApproval, decision: str, csrf: str | None = None, code: str | None = None
+) -> str:
+    body = f"csrf={csrf if csrf is not None else p.csrf}&decision={decision}"
+    if decision == "approve":
+        body += f"&code={code if code is not None else p.code}"
+    return body
 
 
 async def test_notification_and_terminal_line_name_only_id_and_url(setup: Setup) -> None:
@@ -91,6 +96,8 @@ async def test_notification_and_terminal_line_name_only_id_and_url(setup: Setup)
     url = f"{BASE}/approve/{p.id}"
     assert setup.notes == [f"Cloud request from acme-widget-1a2b waits for you: {url}"]
     assert url in setup.out.getvalue()
+    # The code is in the terminal only, never in the notification.
+    assert p.code in setup.out.getvalue() and p.code not in setup.notes[0]
     for text in (setup.notes[0], setup.out.getvalue()):
         assert "TABLE" not in text and "Widgets" not in text
     setup.queue.decide(p.id, False)
@@ -308,3 +315,117 @@ def test_macos_notify_passes_the_text_as_an_argument(monkeypatch: pytest.MonkeyP
     script = " ".join(calls[0][1:-1])
     assert "touch" not in script and "item 1 of argv" in script
     assert calls[0][-1].startswith('x" & do shell script')
+
+
+# --- approval code (security review M6, finding 1) -------------------------------------
+
+
+def test_codes_are_random_and_unambiguous() -> None:
+    from scopecraft.proxy.approval import APPROVAL_CODE_ALPHABET, new_approval_code
+
+    codes = {new_approval_code() for _ in range(200)}
+    assert len(codes) == 200
+    assert all(len(c) == 6 and set(c) <= set(APPROVAL_CODE_ALPHABET) for c in codes)
+    assert not set("01OIL") & set(APPROVAL_CODE_ALPHABET)
+
+
+async def test_the_code_is_never_on_a_page(setup: Setup) -> None:
+    task, p = await _pending(setup)
+    async with setup.client() as c:
+        page = await c.get(f"/approve/{p.id}")
+        listing = await c.get("/approve")
+    assert p.code not in page.text and p.code not in listing.text
+    assert "name=code required" in page.text
+    setup.queue.decide(p.id, False)
+    await task
+
+
+@pytest.mark.parametrize("code", ["", "ZZZZZZ", "wrong"])
+async def test_a_local_program_without_the_code_cannot_approve(setup: Setup, code: str) -> None:
+    # Everything a local program can get: the list, the page (CSRF token) and any Origin.
+    task, p = await _pending(setup)
+    async with setup.client() as c:
+        listing = await c.get("/approve")
+        assert p.id in listing.text
+        page = await c.get(f"/approve/{p.id}")
+        assert p.csrf in page.text
+        r = await c.post(
+            f"/approve/{p.id}", content=_form(p, "approve", code=code), headers={**FORM, **ORIGIN}
+        )
+    assert r.status_code == 403 and "terminal (4 attempts left)" in r.text
+    assert not task.done() and setup.queue.get(p.id) is p
+    setup.queue.decide(p.id, False)
+    assert await task == "denied"
+
+
+async def test_a_missing_code_field_cannot_approve(setup: Setup) -> None:
+    task, p = await _pending(setup)
+    async with setup.client() as c:
+        r = await c.post(
+            f"/approve/{p.id}",
+            content=f"csrf={p.csrf}&decision=approve",
+            headers={**FORM, **ORIGIN},
+        )
+    assert r.status_code == 403 and not task.done()
+    setup.queue.decide(p.id, False)
+    await task
+
+
+async def test_five_wrong_codes_deny_the_request(setup: Setup) -> None:
+    task, p = await _pending(setup)
+    async with setup.client() as c:
+        for _ in range(4):
+            r = await c.post(
+                f"/approve/{p.id}",
+                content=_form(p, "approve", code="ZZZZZZ"),
+                headers={**FORM, **ORIGIN},
+            )
+            assert r.status_code == 403
+        last = await c.post(
+            f"/approve/{p.id}",
+            content=_form(p, "approve", code="ZZZZZZ"),
+            headers={**FORM, **ORIGIN},
+        )
+        # Even the right code is too late now.
+        after = await c.post(
+            f"/approve/{p.id}", content=_form(p, "approve"), headers={**FORM, **ORIGIN}
+        )
+    assert "denied and nothing was sent" in last.text
+    assert after.status_code == 404
+    assert await task == "denied"
+
+
+@pytest.mark.parametrize("variant", ["lower", "dashed"])
+async def test_the_code_ignores_case_spaces_and_dashes(setup: Setup, variant: str) -> None:
+    task, p = await _pending(setup)
+    typed = p.code.lower() if variant == "lower" else f"{p.code[:3]}-{p.code[3:]}"
+    async with setup.client() as c:
+        r = await c.post(
+            f"/approve/{p.id}", content=_form(p, "approve", code=typed), headers={**FORM, **ORIGIN}
+        )
+    assert r.status_code == 200
+    assert await task == "approved"
+
+
+async def test_deny_needs_no_code(setup: Setup) -> None:
+    task, p = await _pending(setup)
+    async with setup.client() as c:
+        r = await c.post(
+            f"/approve/{p.id}", content=f"csrf={p.csrf}&decision=deny", headers={**FORM, **ORIGIN}
+        )
+    assert r.status_code == 200
+    assert await task == "denied"
+
+
+def test_web_front_end_writes_to_stdout_by_default(capsys: pytest.CaptureFixture[str]) -> None:
+    # stderr may be redirected to a log file other programs can read; the code is not.
+    loop = asyncio.new_event_loop()
+    try:
+        queue = ApprovalQueue(required=True, timeout_seconds=1)
+        web = WebApprover(queue, base_url=BASE, notify=lambda _m: None)
+        pending = PendingApproval("id1", "csrf", _info(), 0.0, 1.0, loop.create_future())
+        web.on_new(pending)
+    finally:
+        loop.close()
+    out, err = capsys.readouterr()
+    assert pending.code in out and pending.code not in err

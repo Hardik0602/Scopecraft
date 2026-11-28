@@ -166,7 +166,7 @@ The skills replace these prompts. Use the prompts only if a skill does not load.
 - **Check what the cloud would see:** `scopecraft redact-preview <file>` in the project folder (after editing the redaction profile, too).
 - **Monthly:** `scopecraft vault sync`; `scopecraft doctor` warns when the vault is old.
 - **Cloud model changes:** edit `cloud.model` and `fallbackModels` in the config after a direct test call works; then, with the proxy running, `scopecraft doctor` checks that the provider lists them.
-- **Ask for the cloud:** start a message with `/cloud`; approve the exact redacted payload in the proxy's terminal (`y`) or on `http://127.0.0.1:8787/approve` in web mode. No answer within `cloud.approvalTimeoutSeconds` is a denial.
+- **Ask for the cloud:** start a message with `/cloud`; approve the exact redacted payload in the proxy's terminal (`y`) or, in web mode, on `http://127.0.0.1:8787/approve` with the code the proxy's terminal shows. No answer within `cloud.approvalTimeoutSeconds` is a denial.
 
 ## 8. Known open items
 

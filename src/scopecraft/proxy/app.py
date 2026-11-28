@@ -222,7 +222,13 @@ def create_app(
         if (problem := guard(request, "cloud_status")) is not None:
             return problem
         origin = request.headers.get("origin", "").strip()
-        if origin and _origin_host(origin) not in allowed_hosts:
+        # A simple cross-site GET carries no Origin, but browsers mark it with
+        # Sec-Fetch-Site; doctor and other local tools send neither.
+        fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
+        if (origin and _origin_host(origin) not in allowed_hosts) or fetch_site in {
+            "cross-site",
+            "same-site",
+        }:
             log_event("rejected", reason="bad_origin", endpoint="cloud_status", status=403)
             return _error(403, "requests from web pages are not accepted (Origin)", "bad_origin")
         return JSONResponse(await cloud_status_payload(config, runtime))
@@ -248,6 +254,11 @@ def create_app(
             return problem
         ctx = identify_request(config, project_id, registry=registry)
         headers = _route_headers(ctx)
+
+        def recheck() -> str:
+            """The project's cloud block code as it is now (read again after approval)."""
+            return identify_request(config, project_id, registry=registry).cloud_block_code
+
         meta: dict[str, FieldValue] = {
             "project": project_id or None,
             "route": "local",
@@ -285,6 +296,7 @@ def create_app(
                 headers=headers,
                 meta=meta,
                 start=start,
+                recheck=recheck,
             )
 
         prepared = prepare(decision.body, config.local)
@@ -319,6 +331,7 @@ def create_app(
                 headers=cloud_headers,
                 meta=meta,
                 start=start,
+                recheck=recheck,
             )
 
         if prepared.stream:
