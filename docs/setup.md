@@ -1,233 +1,685 @@
 # Setting up Scopecraft
 
-These steps take a Mac with none of the tools installed to a working session: OpenChamber or OpenCode answering ServiceNow questions with a local model, searching the docs vault, and recording decisions in the project's history. Do them in order. Each step ends with a check, so a problem shows up where it starts.
+This guide takes a Mac with nothing installed to a working Scopecraft session: an AI assistant that answers ServiceNow questions with a model running on your own Mac, looks things up in the official ServiceNow documentation, and keeps a history of your project's decisions.
 
-**You need:** an Apple Silicon Mac with 24 GB of memory (16 GB works with the lighter model in step 3), about 18 GB of free disk (the model about 15 GB; the docs clone, vault and search index about 1.3 GB together), and an internet connection for the downloads. A cloud key is optional (step 5).
+You do not need to be a programmer. You will copy commands into the Terminal app and click through a few installers. Do the steps **in order**; each one ends with a check, so if something goes wrong you notice it right away. Plan on an hour or more, most of it waiting for downloads.
 
-Commands below assume the zsh shell that macOS uses by default.
+**Testing this guide for someone?** Fill in [`setup-test-report.md`](setup-test-report.md) as you go and send it back.
 
 ---
 
-## 1. Install the tools
+## 0. Before you start
 
-Install [Homebrew](https://brew.sh) if you do not have it, then:
+### Check your Mac
 
-```bash
-brew install python git pipx
-```
+Click the Apple menu (the apple logo in the top-left corner of the screen) and choose **About This Mac**.
 
-```bash
-brew install anomalyco/tap/opencode-v2
-```
+- **Chip** must say **Apple M1, M2, M3, M4** or later. An Intel Mac cannot run the local model; stop here.
+- **Memory** must be **16 GB or more**. With 24 GB or more you use the recommended model (about 15 GB). With 16 GB you use a smaller model (about 8 GB); step 4 says when.
+- **Free disk space:** at least **20 GB** (Apple menu > System Settings > General > Storage).
 
-Download and install these apps from their own websites: **LM Studio** (lmstudio.ai), **OpenChamber** (the desktop app for OpenCode) and **Obsidian** (obsidian.md).
+You also need:
 
-Check:
+- the **password** you use to log in to this Mac (installers ask for it), on an account that is an administrator;
+- an **internet connection**;
+- access to the **Scopecraft repository** on GitHub (ask the person who gave you Scopecraft for the link, and for access if it is private).
 
-```bash
-python3 --version
-```
+### How to use Terminal
 
-```bash
-opencode --version
-```
+Terminal is the app where you type commands. Open it: press **Cmd + Space**, type `Terminal`, press **Return**. A window opens with a line ending in `%`. That is the prompt: Terminal is waiting for a command.
 
-Python must be 3.11 or newer. Scopecraft was tested with OpenCode 2.3.2 and OpenChamber 2.7.3.
-
-## 2. Install the `scopecraft` command
-
-Get the Scopecraft source (clone the repository you were given, or copy the folder), then install it with pipx from that folder. pipx gives the command its own Python environment and puts `scopecraft` in `~/.local/bin`:
+In this guide every command is in a grey box like this:
 
 ```bash
-git clone <repository URL> ~/src/scopecraft
+echo hello
 ```
 
+For each box:
+
+1. Copy the text in the box (select it and press **Cmd + C**, or use the box's copy button).
+2. Click in the Terminal window and paste it (**Cmd + V**).
+3. Press **Return**.
+4. Wait until the `%` prompt comes back before pasting the next command. Some commands take minutes.
+
+Good to know:
+
+- **Passwords do not show while you type.** When Terminal asks for your password, type it (nothing appears, not even dots) and press Return.
+- `~` means your home folder (the one with your name, which holds Desktop, Documents and Downloads).
+- **Cmd + N** opens a second Terminal window. Some steps need two windows.
+- **Ctrl + C** stops a program that is running in a Terminal window.
+- If a command prints an error, stop and look it up in **13. Troubleshooting** before going on.
+
+---
+
+## 1. Install Homebrew, git, Python and OpenCode
+
+Homebrew is a free installer for developer tools. Installing it also installs Apple's command line tools, which include **git**.
+
+1. Paste this into Terminal and press Return:
+
+   ```bash
+   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+   ```
+
+2. It asks for your Mac password (type it; nothing shows) and then to **press Return** to continue. If a window pops up asking to install the **command line developer tools**, click **Install** and wait for it to finish.
+3. When it is done, it prints **Next steps** with two or three commands (they start with `echo` and `eval`). **Copy and run those commands exactly as it shows them.** They make Terminal find Homebrew. On most Macs they are:
+
+   ```bash
+   echo >> ~/.zprofile
+   ```
+
+   ```bash
+   echo 'eval "$(/opt/homebrew/bin/brew shellenv)"' >> ~/.zprofile
+   ```
+
+   ```bash
+   eval "$(/opt/homebrew/bin/brew shellenv)"
+   ```
+
+4. Check that Homebrew and git work:
+
+   ```bash
+   brew --version
+   ```
+
+   ```bash
+   git --version
+   ```
+
+   Each prints a version number (for example `Homebrew 5.1.0` and `git version 2.50.1`). If you see `command not found`, close Terminal (Cmd + Q), open it again and retry.
+
+5. Install **pipx** (it installs Python with it, and later installs Scopecraft) and **OpenCode** (the AI coding assistant):
+
+   ```bash
+   brew install pipx
+   ```
+
+   ```bash
+   brew install anomalyco/tap/opencode-v2
+   ```
+
+6. Check:
+
+   ```bash
+   opencode --version
+   ```
+
+   It prints a version such as `opencode v2.3.2`. Scopecraft was tested with OpenCode 2.3.2.
+
+---
+
+## 2. Install the apps
+
+Download each app from its official website, open the downloaded file, and drag the app into your **Applications** folder. The first time you open each one, macOS may ask whether you are sure: click **Open**.
+
+- **LM Studio** (lmstudio.ai): runs the AI model on your Mac.
+- **OpenChamber**: the desktop app for OpenCode, where you chat with the assistant. Get it from its official website or GitHub releases page. Scopecraft was tested with OpenChamber 2.7.3. It uses the OpenCode you installed in step 1.
+- **Obsidian** (obsidian.md): to read the ServiceNow documentation and see your project's mind map.
+
+---
+
+## 3. Get Scopecraft and install the `scopecraft` command
+
+### Get the files
+
+Use **one** of these two ways.
+
+**Way 1, download (simplest).** Open the Scopecraft repository's page on GitHub in your browser (sign in first if it is private). Click the green **Code** button, then **Download ZIP**. Open the downloaded ZIP in Finder; it unpacks to a folder named something like `ServiceNow-Assist-main`. Rename that folder to `scopecraft` and move it into your home folder (in Finder: **Go > Home**, then drag it there).
+
+**Way 2, git.** Replace `<repository URL>` with the link from the green **Code** button (it ends in `.git`):
+
 ```bash
-pipx install ~/src/scopecraft
+git clone <repository URL> ~/scopecraft
 ```
+
+If the repository is private, git asks for your GitHub user name and a personal access token (not your GitHub password); if that is unfamiliar, use Way 1.
+
+Check that the folder is in the right place:
+
+```bash
+ls ~/scopecraft
+```
+
+It lists files including `README.md`, `config.example.yaml` and `pyproject.toml`. If it says `No such file or directory`, the folder is not named `scopecraft` or is not in your home folder.
+
+### Install the command
+
+```bash
+pipx install ~/scopecraft
+```
+
+It ends with `installed package scopecraft 0.1.0` and `These apps are now available - scopecraft`. Then:
 
 ```bash
 pipx ensurepath
 ```
 
-`pipx ensurepath` adds `~/.local/bin` to your PATH. Open a **new** terminal window, then check:
+This lets Terminal (and the assistant) find the `scopecraft` command. **Quit Terminal (Cmd + Q) and open it again**, then check:
 
 ```bash
 scopecraft --version
 ```
 
-It prints `scopecraft 0.1.0`. The assistant also runs `scopecraft` itself (to record decisions), so the command must be on PATH, not only inside a virtual environment. If OpenChamber was open, quit it with Cmd-Q and start it again so it picks up the new PATH.
+It prints `scopecraft 0.1.0`. If it says `command not found`, see Troubleshooting.
 
-Keep the source folder: the config templates in steps 4 and 5 come from it, and updates are installed from it (section 12).
+Keep the `~/scopecraft` folder: the next steps copy settings templates from it, and updates are installed from it (step 12).
 
-## 3. Load the local model in LM Studio
+---
 
-1. Open LM Studio, search for `gemma-4-26b-a4b-it-qat-mlx` (Gemma 4 26B A4B, MLX build, about 15 GB) and download it. On a Mac with less free memory use `qwen2.5-coder-14b-instruct-mlx` (about 8 GB) instead, and set `local.model` to it in step 4.
-2. Load the model with a **context length of 16384** (the default `local.maxContextTokens`). In the model's settings, save 16384 as this model's default context, so a model that LM Studio loads on demand gets the same context. A model loaded at 8192 cuts every request short.
-3. Start LM Studio's local server (Developer tab). It listens on `http://127.0.0.1:1234`.
+## 4. Download and load the local model in LM Studio
 
-Check: `curl -s http://127.0.0.1:1234/v1/models` lists the model. `scopecraft doctor` (step 9) checks the loaded context too.
+LM Studio's screens change a little between versions; if a label below is slightly different, pick the closest match.
 
-## 4. Create the config file
+1. Open **LM Studio**. If it offers a first-run tour or to download a starter model, you can skip it.
+2. Click the **Discover** (magnifying glass) icon on the left. Search for the model for your Mac's memory and download it:
+   - **24 GB or more:** `gemma-4-26b-a4b-it-qat-mlx` (about 15 GB).
+   - **16 GB:** `qwen2.5-coder-14b-instruct-mlx` (about 8 GB). You also change one setting for it in step 5.
 
-The global config lives in `~/.scopecraft/`, outside any repository. Create the folder, keep it private, and copy the template:
+   The download takes a while. Pick the **MLX** version if several are offered.
+3. Click the **Developer** icon on the left. (If you do not see it, switch LM Studio's mode at the bottom of the window to **Developer** or **Power User**.)
+4. At the top, click **Select a model to load** and choose the model you downloaded. In the load settings, set **Context Length** to **16384**, turn on the option to remember these settings for this model (so LM Studio always loads it that way), and click **Load Model**.
+5. Start the server: switch **Status** to **Running** (or click **Start Server**). It shows the address `http://127.0.0.1:1234`. Leave **Serve on Local Network** off.
+
+Check in Terminal:
+
+```bash
+curl -s http://127.0.0.1:1234/v1/models
+```
+
+The output contains the model's name. If it prints nothing, the server is not running.
+
+**Leave LM Studio open** whenever you use Scopecraft.
+
+---
+
+## 5. Create the settings file
+
+Scopecraft's settings live in a hidden folder named `.scopecraft` in your home folder. Create it and copy the settings template there:
 
 ```bash
 mkdir -p ~/.scopecraft/redaction && chmod 700 ~/.scopecraft
 ```
 
 ```bash
-cp ~/src/scopecraft/config.example.yaml ~/.scopecraft/config.yaml
+cp ~/scopecraft/config.example.yaml ~/.scopecraft/config.yaml
 ```
 
-Open `~/.scopecraft/config.yaml` and set `instance.release` to your instance's release family (for example `brazil`). Check that the docs repository has a branch with that name:
+Open the file in TextEdit:
 
 ```bash
-git ls-remote --heads https://github.com/ServiceNow/ServiceNowDocs.git
+open -e ~/.scopecraft/config.yaml
 ```
 
-If the branch has another name, map it in `docs.branchMap`. Leave the other values at their defaults unless you have a reason; every key is explained in the file. Never put an API key in this file.
+**Before typing in TextEdit:** in its menu bar choose **Edit > Substitutions** and untick **Smart Quotes** and **Smart Dashes**. Curly quotes and long dashes break this kind of file.
 
-## 5. Create the redaction profile, and the cloud key (optional)
+Change only these values, and only the text after the colon (keep the spaces at the start of each line exactly as they are; never use the Tab key):
 
-The redaction profile lists your company's names (company, product, internal system names) that must never reach a cloud model. It lives outside any repository:
+- **The ServiceNow release.** Near the top, `release: brazil`. If your ServiceNow instance runs a different release family (for example `zurich`), replace `brazil` with that name, in lower case. If you are not sure, keep `brazil`.
+- **Only if your Mac has 16 GB:** find the line starting with `model: gemma-4-26b-a4b-it-qat-mlx` (under `local:`) and replace the model name with `qwen2.5-coder-14b-instruct-mlx`.
+
+Save (**Cmd + S**) and close TextEdit. Never put an API key or password in this file.
+
+To see the hidden folder in Finder: open your home folder and press **Cmd + Shift + .** (period). Press it again to hide such folders.
+
+---
+
+## 6. Create the redaction profile, and the cloud key (optional)
+
+### Redaction profile
+
+When Scopecraft sends a request to a cloud model, it first replaces confidential names (your company, products, internal systems, custom tables) with placeholders. The **redaction profile** is the list of those names. Copy the template:
 
 ```bash
-cp ~/src/scopecraft/redaction/default.example.yaml ~/.scopecraft/redaction/default.yaml
+cp ~/scopecraft/redaction/default.example.yaml ~/.scopecraft/redaction/default.yaml
 ```
-
-Edit it and add your terms. A confidential project cannot use the cloud without a valid profile. You can check what it hides with `scopecraft redact-preview` once a project exists (step 10).
-
-**Cloud key (optional).** Without one, everything runs locally and the cloud is never used. The default provider is Groq (free plan; model `openai/gpt-oss-120b`). Create a key at console.groq.com/keys and store it in the macOS Keychain (it asks for the key and does not echo it):
 
 ```bash
-security add-generic-password -s groq -a "$USER" -w
+open -e ~/.scopecraft/redaction/default.yaml
 ```
 
-**Do not** export the key in `~/.zshrc`, `~/.zprofile` or any other shell profile: every program you start, including coding agents, would inherit it. Step 8 loads it only in the terminal that runs the proxy. Before you send client code anywhere, check that the client's contract allows sending redacted code to a third party; if not, set that project to local only (step 10).
+The template contains made-up example names (`Acme Widgets`, `Project Bluebird`, `acme`). For a first test with made-up files, keep them as they are and close the file. Before you use Scopecraft on real work, replace them with your own company and product names under `terms:` and `termWords:`, one per line, each line starting with two spaces, a dash and a space (like the examples). The comments in the file (lines starting with `#`) explain each list.
 
-## 6. Build the docs vault and its search index
+### Cloud key (optional)
+
+Without a cloud key everything stays on your Mac and the cloud is never used; you can skip the rest of this step. With one, you can send hard questions to a stronger cloud model (Groq's free plan; the model is `openai/gpt-oss-120b`), after Scopecraft has hidden confidential names and you have approved the exact text.
+
+1. Go to **console.groq.com**, create an account, open **API Keys** and click **Create API Key**. Copy the key (it starts with `gsk_`). Groq shows it only once.
+2. Store it in the macOS Keychain (your Mac's password store):
+
+   ```bash
+   security add-generic-password -s groq -a "$USER" -w
+   ```
+
+   It asks `password data for new item:`. Paste the key (**Cmd + V**; nothing shows) and press Return, then paste it again when asked to retype it and press Return.
+
+**Never** put the key in a settings file or in `~/.zshrc` or `~/.zprofile`: every program you start would then be able to read it. Step 8 loads it only in the one Terminal window that needs it. Before sending any client's code to the cloud, check that the client's contract allows sending (redacted) code to a third party; if not, choose "no" to the cloud question for that project (step 10).
+
+---
+
+## 7. Build the documentation vault
+
+This downloads ServiceNow's official documentation for your release and turns it into notes you can search:
 
 ```bash
 scopecraft vault sync
 ```
 
-The first run clones the docs for your release (about 0.5 GB), writes about 52,800 notes into the vault (`docs.vaultPath`, default `~/Obsidian/ServiceNowVault/<release>/`) and builds the search index (`~/.scopecraft/index/<release>.sqlite`, about 0.4 GB). It takes a minute or two and ends with a summary (`added`, `updated`, `removed`, `skipped-empty`, and the index). Later runs only change what ServiceNow changed; run it about once a month.
+It takes a few minutes and downloads about 0.5 GB. It ends with a summary that includes the number of notes `added` (about 52,800 the first time) and the search index. Run it again about once a month to pick up ServiceNow's updates; later runs are quicker.
 
-Then open Obsidian, choose **Open folder as vault** and pick the vault folder (`~/Obsidian/ServiceNowVault`, the whole folder, not a release or project subfolder). The first indexing takes a minute or two.
-
-Do not edit the notes in the release folder: the next sync overwrites them. Put your own notes in the vault's `custom/` folder instead (section 12).
-
-## 7. Check the search
+Check that the search works:
 
 ```bash
 scopecraft vault search "GlideRecord addQuery"
 ```
 
-The first line names the vault folder; the results are `official docs` notes such as `brazil/api-reference/...`, and the last line gives the time taken (well under a second).
+It lists results labelled `official docs`, such as `brazil/api-reference/...`, and on the last line the time taken (well under a second).
+
+**Open the documentation in Obsidian:** open Obsidian, choose **Open folder as vault**, go to your home folder and pick the folder **Obsidian**, then **ServiceNowVault**, and click **Open**. Pick `ServiceNowVault` itself, not a folder inside it. Obsidian takes a minute or two to index it the first time.
+
+Do not edit the notes in the release folder (for example `brazil/`): the next sync overwrites them. To add your own notes, put them in the vault's `custom/` folder (step 12).
+
+---
 
 ## 8. Start the proxy
 
-The proxy is the only way the assistant reaches a model. Run it in its own terminal window and leave it open:
+The proxy is a small program that sits between the assistant and the models. Every request goes through it; it chooses local or cloud, hides confidential names, and asks for your approval before anything goes to the cloud. **It must be running whenever you use the assistant.**
+
+Open a **new Terminal window** (Cmd + N) just for the proxy. If you stored a cloud key in step 6, first run:
 
 ```bash
 export GROQ_API_KEY="$(security find-generic-password -s groq -w)"
 ```
 
+(macOS may ask to allow access to the Keychain; click **Allow**.) Then start the proxy:
+
 ```bash
 scopecraft proxy start
 ```
 
-Skip the `export` line if you have no cloud key. The proxy prints its address (`http://127.0.0.1:8787`), the local model, a cloud line saying whether it has the key (never the key itself), and then one metadata-only line per request (project id, route, token counts; never your prompts). With the default `cloud.approvalMode: terminal`, this is also the terminal where you approve cloud requests. Stop it with Ctrl-C.
+It prints `scopecraft proxy 0.1.0 listening on http://127.0.0.1:8787`, the local model, and a `cloud:` line saying whether it has the key (it never shows the key). Then it waits and prints one line for each request (which project, local or cloud, sizes; never your text).
+
+**Leave this window open.** Cloud approvals are asked in it. To stop the proxy, click in this window and press **Ctrl + C**. Next time, open a new window and run the same commands again.
+
+---
 
 ## 9. Run the doctor
 
-In another terminal:
+In your **other** Terminal window (not the proxy's):
 
 ```bash
 scopecraft doctor
 ```
 
-Every line should be `OK`. `WARN` lines are worth reading; `SKIP` lines are checks that do not apply yet (outside a project, the `project` and `opencode` checks are skipped). Any `FAIL` makes it exit 1 and prints a `fix:` line. With the proxy running, the `cloud` line also asks Groq (through the proxy, without sending any content) whether your models exist and the key works.
+It checks the whole setup, one line each:
+
+- `[ OK ]`: fine.
+- `[WARN]`: worth reading; a `fix:` line under it says what to do. `cloud key: ... not set in this shell` is normal here, because the key is only in the proxy's window.
+- `[SKIP]`: does not apply yet. Outside a project folder, `project` and `opencode` are skipped.
+- `[FAIL]`: must be fixed; follow its `fix:` line.
+
+The last line says how many checks failed. Aim for `0 failed`.
+
+---
 
 ## 10. Set up a project
 
-In the ServiceNow project folder (a Fluent project, a folder of scripts, or an empty folder):
+A project is a folder for one piece of ServiceNow work. For a first test, create an empty one:
+
+```bash
+mkdir ~/acme-widgets
+```
+
+```bash
+cd ~/acme-widgets
+```
+
+(For real work, `cd` into your existing project folder instead.) Then:
 
 ```bash
 scopecraft init
 ```
 
-It asks for the project name, whether it is confidential, whether the cloud is allowed, the app scope (e.g. `x_acme_widget`), the release (blank = `instance.release`) and the module, and saves them in `.scopecraft/project.json`. It then:
+It asks a few questions. Type an answer and press Return, or just press Return to take the suggestion shown in brackets (`[Y/n]` means Return = yes, `[y/N]` means Return = no):
 
-- registers the project, so the proxy can tell its requests apart (each project has its own address, `http://127.0.0.1:8787/p/<projectId>/v1`);
-- writes `.scopecraft/.gitignore`, so the settings, state and redaction map are not committed (commit them only to a private repo, and only if the client allows it);
-- creates the decision log and the mind map in the vault (`projects/<projectName>/mindmap.canvas`), and warns if a confidential project's map would sit in a cloud-synced folder;
-- asks to write `opencode.json` (the proxy as the only model provider, the hidden agents pinned to it, the trimmed tool set, and the `search_vault` docs tool) and to copy the `AGENTS.md` instruction file. A file that already exists is never changed; for `opencode.json` it prints the entries to add by hand instead.
+| Question | For a first test | Meaning |
+|---|---|---|
+| Project name | `Acme Widgets` | Any name; it also names the mind map folder |
+| Is the project confidential? | Return (yes) | Choose yes for any client work |
+| May the proxy send redacted requests to the cloud model? | `y` if you stored a key, else Return (no) | No keeps everything on your Mac |
+| Application scope | `x_acme_widget` | The ServiceNow app scope, or Return for none |
+| ServiceNow release | Return | Return uses the release from step 5 |
+| Target module or area | Return | Free text, or Return for none |
+| Write opencode.json for OpenCode? | Return (yes) | Connects the assistant to the proxy |
+| Copy the AGENTS.md instruction file? | Return (yes) | The assistant's working rules |
 
-Then check the project:
+It ends with a summary (the project's id, such as `p-k7ejet4p`, and where the mind map is) and `Next: run scopecraft doctor in this folder ...`. Do that:
 
 ```bash
 scopecraft doctor
 ```
 
-The `project` line names the project and whether the cloud is allowed, `redaction map` says the map cannot be committed, and `opencode` says `opencode.json points at http://127.0.0.1:8787/p/<projectId>/v1; opencode models lists only scopecraft/local`. If `opencode` lists other models, OpenCode could send requests past the proxy, unredacted and unapproved; see Troubleshooting.
+Now the `project`, `redaction map` and `opencode` lines should be `OK`. The `opencode` line must say `opencode models lists only scopecraft/local`: that means the assistant cannot reach any model except through the proxy. If it is `FAIL`, see Troubleshooting before going on.
 
-To see what a cloud model would receive for a file, after redaction: `scopecraft redact-preview <file>` in the project folder. It changes nothing.
+To see what a cloud model would receive for a file (after confidential names are hidden), run `scopecraft redact-preview <file>` in the project folder. It changes nothing.
+
+Settings are saved in the project's hidden `.scopecraft` folder. To change them later, run `scopecraft init` again in the folder.
+
+---
 
 ## 11. First session
 
-Open the project folder in OpenChamber (or run `opencode` in it, in a terminal). The model shown is `gemma-4-26b-a4b-it-qat-mlx (local, via scopecraft)`.
-
-1. Ask: *How do I call a script include from a client script with GlideAjax?*
-   - The assistant calls the docs search tool (`scopecraft_search_vault`), usually opens the top result's note in the vault, and answers. Local answers take from a few seconds to about a minute.
-   - The proxy terminal shows lines such as `event=request project=p-... route=local ... status=200`.
-2. Ask: *Record that decision in the project state.*
+1. Make sure LM Studio's server is running (step 4) and the proxy window is open (step 8).
+2. Open **OpenChamber**. Click **+** next to **Projects** and choose the project folder (`acme-widgets` in your home folder).
+3. Start a new chat. The model shown at the bottom should be `gemma-4-26b-a4b-it-qat-mlx (local, via scopecraft)` (or the Qwen model on a 16 GB Mac).
+4. Ask: *How do I call a script include from a client script with GlideAjax?*
+   - The assistant searches the documentation (you see a `search_vault` step), usually opens the best note, then answers. A local answer takes from a few seconds to about a minute.
+   - The proxy window shows lines such as `event=request project=p-... route=local ... status=200`.
+5. Ask: *Record that decision in the project state.*
    - The assistant runs `scopecraft state add ...` and reports an id such as `e-0001`.
-   - In Obsidian, `projects/<projectName>/mindmap.canvas` shows the entry under its type.
+   - In Obsidian, open the `projects` folder, then your project's folder, then `mindmap.canvas`: the decision appears on the map.
 
-That is a working session.
+That is a working session. You can also use OpenCode in Terminal instead of OpenChamber: `cd` into the project folder and run `opencode`.
 
-**Optional cloud check** (needs the key in the proxy terminal and a project with cloud allowed). Use a made-up file, not client code; for example `widget.js` containing `var gr = new GlideRecord('x_acme_widget_order'); gr.addQuery('u_acme_priority', 1); gr.query();`. Run `scopecraft redact-preview widget.js` to see what would be sent, then start a message with `/cloud`: *`/cloud` Explain what widget.js does.* The proxy terminal shows the exact redacted text and asks; type `y` to send it. The answer comes back with the real names restored. If you do not answer within `cloud.approvalTimeoutSeconds` (120 s), nothing is sent and the assistant shows the proxy's error.
+### Optional: cloud check
 
-## 12. Day to day and changes
+Only if you stored a key (step 6), started the proxy with it (step 8), and answered yes to the cloud question (step 10). Use a made-up file, never client code:
 
-- **Start working:** LM Studio's server, then the proxy (step 8, with the key export if you use the cloud), then OpenChamber or OpenCode in the project folder.
-- **Update Scopecraft:** `git pull` in the source folder, then `pipx install --force ~/src/scopecraft`. Existing projects keep working. `init` never overwrites a project's `AGENTS.md`; to take a newer one, delete it and rerun `scopecraft init` in the project.
-- **Change release:** edit `instance.release` in `~/.scopecraft/config.yaml`, then `scopecraft vault sync`. The old release's folder stays in the vault until you delete it.
-- **Your own knowledge:** add, edit or delete markdown notes in `<vault>/custom/`, then `scopecraft vault reindex`. Search results label them as your own notes, never as official documentation.
-- **Leave parts of the docs out:** set `docs.exclude` (globs such as `["better-together/**"]`), then `scopecraft vault sync`.
-- **Change a project's settings:** rerun `scopecraft init` in it, or edit `.scopecraft/project.json`.
-- **Rebuild a mind map:** `scopecraft mindmap update` in the project.
+1. Create a test file in the project folder:
+
+   ```bash
+   echo "var gr = new GlideRecord('x_acme_widget_order'); gr.addQuery('u_acme_priority', 1); gr.query();" > ~/acme-widgets/widget.js
+   ```
+
+2. See what would be sent (the made-up names become placeholders such as `<TABLE_1>`):
+
+   ```bash
+   cd ~/acme-widgets && scopecraft redact-preview widget.js
+   ```
+
+3. In OpenChamber, send a message that **starts with** `/cloud`: */cloud Explain what widget.js does.*
+4. Switch to the proxy window. It shows the exact text it would send and asks for approval. Type `y` and press Return.
+5. The answer appears in OpenChamber with the real names put back.
+
+If you do not answer within 2 minutes, nothing is sent and the assistant shows an error. That is the safe default.
+
+---
+
+## 12. Day to day
+
+**Each time you work:**
+
+1. Open **LM Studio** and make sure its server is running with the model loaded (step 4).
+2. Open a Terminal window and start the proxy (step 8), with the key line first if you use the cloud.
+3. Open **OpenChamber** and your project.
+
+**Changes:**
+
+- **Update Scopecraft:** get the new files (download the ZIP again and replace `~/scopecraft` with it, or run `git pull` inside `~/scopecraft`), then `pipx install --force ~/scopecraft`. Existing projects keep working. A project's `AGENTS.md` is never overwritten; to get a newer one, delete it and run `scopecraft init` in the project again.
+- **Change the ServiceNow release:** edit `release:` in `~/.scopecraft/config.yaml` (step 5), then `scopecraft vault sync`. The old release's folder stays in the vault until you delete it.
+- **Add your own notes:** put markdown files in the `custom` folder inside `~/Obsidian/ServiceNowVault` (create it if missing), then `scopecraft vault reindex`. Search results label them as your own notes, never as official documentation.
+- **Leave parts of the documentation out:** set `docs.exclude` in the config (examples are in the file), then `scopecraft vault sync`.
+- **Change a project's settings:** run `scopecraft init` in the project again.
+- **Redraw a mind map:** `scopecraft mindmap update` in the project.
+
+---
 
 ## 13. Troubleshooting
 
-| Symptom | Cause | Fix |
+| What you see | Why | What to do |
 |---|---|---|
-| `scopecraft: command not found` in a terminal | `~/.local/bin` is not on PATH | Run `pipx ensurepath`, open a new terminal |
-| The assistant says `scopecraft` is not found | OpenChamber or OpenCode started before PATH was set | Quit it with Cmd-Q and start it again |
-| doctor: `local model server` warns about the context, or answers stop short | The model is loaded with less than 16384 context | Reload it at 16384 and save that as its default (step 3) |
-| `proxy start`: the port is taken | Another proxy (or program) uses 127.0.0.1:8787 | Stop the other one, or change `proxy.listen` and rerun `scopecraft init` in each project (the address is in `opencode.json`) |
-| doctor: `opencode` FAIL, other models listed | Your global OpenCode config allows other providers (it overrides the project's denies), or `opencode.json` was edited | Remove `provider.use` allow rules from the global OpenCode config; compare `opencode.json` with what `scopecraft init` prints |
-| doctor: `opencode` WARN, `opencode models` failed | OpenCode's background service could not start | Run `opencode models` in the project to see the error |
-| doctor: the search_vault server command does not exist | The Python environment named in `opencode.json` moved (for example after reinstalling) | Delete `opencode.json` and rerun `scopecraft init`, or fix the path in it |
-| The assistant does not search the docs | It decides itself; it cannot be forced | Ask it to search the docs first |
-| The proxy log shows `cloud=blocked reason=...` | Cloud not allowed for this request (see below) | Depends on the reason |
-| A request is refused, and the proxy log shows `route=none` and `trigger=context_overflow` | The conversation no longer fits the local model's context, and the cloud is not allowed | Run `/compact` in OpenCode or start a new session |
+| `zsh: command not found: brew` | Homebrew's "Next steps" commands were not run | Run the three commands in step 1, item 3, then quit and reopen Terminal |
+| `scopecraft: command not found` in Terminal | Terminal was not restarted after `pipx ensurepath` | Quit Terminal (Cmd + Q), reopen it; if it persists, run `pipx ensurepath` again and reopen |
+| The assistant says `scopecraft` is not found | OpenChamber was open before step 3 | Quit OpenChamber (Cmd + Q) and open it again |
+| `doctor`: the global config is invalid | A typo or a curly quote in `config.yaml` | Read the field name in the message, fix that line (step 5); or copy the template again and redo step 5 |
+| `doctor`: `local model server` not reachable or warns about the context | LM Studio's server is off, or the model is loaded with less than 16384 | Redo step 4, items 4 and 5 |
+| Answers stop part-way through | Same: context below 16384 | Reload the model with Context Length 16384 (step 4) |
+| `proxy start`: the port is already in use | A proxy is already running in another window | Use that window, or stop it there with Ctrl + C first |
+| `doctor`: `proxy` not running | The proxy window was closed or stopped | Start it again (step 8) |
+| `doctor`: `opencode` FAIL, other models listed | OpenCode's own global settings allow other model providers, which would let requests bypass the proxy | Ask whoever set up OpenCode to remove `provider.use` allow rules from its global config; then run `scopecraft doctor` again |
+| `doctor`: `opencode` FAIL, the file points elsewhere | `opencode.json` in the project was edited or copied from another project | Delete `opencode.json` in the project folder and run `scopecraft init` again |
+| `doctor`: `opencode` WARN, `opencode models` failed | OpenCode's background service did not start | Run `opencode models` in the project folder to see the error; restart the Mac if it persists |
+| `doctor`: the search_vault server command does not exist | Scopecraft was reinstalled differently since the project was set up | Delete `opencode.json` in the project folder and run `scopecraft init` again |
+| The assistant does not search the documentation | It decides on its own | Ask it to search the docs first |
+| A request is refused, and the proxy log shows `route=none` and `trigger=context_overflow` | The conversation got too long for the local model, and the cloud is off | Type `/compact` in the chat, or start a new chat |
+| The proxy log shows `cloud=blocked reason=...` | The request was kept off the cloud (see below) | Depends on the reason |
 
 Reasons in the proxy log (`reason=...`) and what to do:
 
-- `no_project_id`, `unknown_project`, `invalid_project_id`, `project_missing`, `project_invalid`, `project_id_mismatch`, `registry_unusable`: the proxy could not identify the project, so it serves the request locally and never sends it to the cloud. Rerun `scopecraft init` in the project and check with `scopecraft doctor`.
-- `allow_cloud_false`, `cloud_disabled`: cloud is off for this project or everywhere, by your settings.
-- `cloud_no_key`: the proxy terminal has no key; export it there (step 8) and restart the proxy.
-- `no_allowed_model`: the project's `allowedCloudModels` leaves no configured model.
-- `trigger_disabled`: `/cloud` was used while `user_request` is not in `cloud.triggers`.
-- `too_large_minute`, `day_limit`, `limit_wait_timeout`, `cloud_too_large`, `cloud_rate_limited`: the request does not fit the free plan's limits; continue locally or try later.
-- `approval_denied`, `approval_timeout`, `approval_error`: nothing was sent.
-- `redaction_map_not_ignored`: the project's redaction map could be committed; add `.scopecraft/` to the repository's `.gitignore`.
-- `redaction_...` (others): redaction refused the request (for example a secret it could not replace, an image, or a confidential tool name); nothing was sent.
-- `cloud_key_rejected`, `cloud_client_blocked`: Groq rejected the key, or its firewall blocked the client; `scopecraft doctor` (with the proxy running) checks both.
+- `no_project_id`, `unknown_project`, `invalid_project_id`, `project_missing`, `project_invalid`, `project_id_mismatch`, `registry_unusable`: the proxy could not tell which project the request came from, so it answers locally and never uses the cloud. Run `scopecraft init` in the project folder again, then `scopecraft doctor`.
+- `allow_cloud_false`, `cloud_disabled`: the cloud is off for this project or for everything. That is your setting, not an error.
+- `cloud_no_key`: the proxy window has no key. Stop the proxy, run the `export` line from step 8 in that window, and start it again.
+- `no_allowed_model`: the project's `allowedCloudModels` setting leaves no model to use.
+- `trigger_disabled`: `/cloud` was used, but asking for the cloud is turned off in `cloud.triggers`.
+- `too_large_minute`, `day_limit`, `limit_wait_timeout`, `cloud_too_large`, `cloud_rate_limited`: the request does not fit the free plan's limits. Continue locally, or try later.
+- `approval_denied`, `approval_timeout`, `approval_error`: you said no, did not answer in time, or the approval could not be asked. Nothing was sent.
+- `redaction_map_not_ignored`: the project's list of hidden names could be saved into git. Add a line `.scopecraft/` to the project's `.gitignore` file.
+- Other `redaction_...` reasons: hiding confidential names failed (for example a password it could not replace, an image, or a confidential tool name). Nothing was sent.
+- `cloud_key_rejected`, `cloud_client_blocked`: Groq refused the key, or its firewall refused the request. Run `scopecraft doctor` while the proxy runs; create a new key if needed (step 6).
 
-## 14. Removing Scopecraft
+---
 
-`pipx uninstall scopecraft` removes the command. Your data stays where it is until you delete it: `~/.scopecraft/` (config, redaction profile, docs clone, search index, project registry), the Obsidian vault, and each project's `.scopecraft/` folder, `opencode.json` and `AGENTS.md`. Delete the key with `security delete-generic-password -s groq`.
+## 14. Removing everything
+
+Use this when you are done testing, to leave the Mac as it was before. There are two levels:
+
+- **A. Remove Scopecraft and everything it created** (steps 14.1 to 14.3). Keep this if you want to keep LM Studio, Obsidian, OpenChamber, OpenCode or Homebrew for other things.
+- **B. Also remove every tool installed for it** (steps 14.4 to 14.9), so nothing from this guide is left.
+
+**Read before you start:**
+
+- The `rm -rf` commands below **delete permanently**, without using the Trash. Copy each command exactly as it is and do not add spaces or change anything.
+- Some steps say "only if it was not there before you started". The test report (`setup-test-report.md`, section "About your Mac") lists what was already installed. If you are unsure, skip that step.
+- A command that says `No such file or directory` just means that thing is already gone. That is fine.
+- If you used other folders than the guide (for example, you changed `docs.vaultPath` in the settings, or set up real project folders), remove those as well (step 14.3).
+
+### 14.1 Stop everything
+
+1. In the proxy's Terminal window, press **Ctrl + C**.
+2. Quit **OpenChamber**, **LM Studio** and **Obsidian** (click each one, then **Cmd + Q**). LM Studio can keep running in the menu bar: click its icon at the top right of the screen and choose **Quit**.
+3. Stop OpenCode's background service:
+
+   ```bash
+   opencode service stop
+   ```
+
+### 14.2 Remove Scopecraft and its data
+
+Remove the `scopecraft` command:
+
+```bash
+pipx uninstall scopecraft
+```
+
+Remove the settings, redaction profile, documentation download, search index and project list (the hidden `.scopecraft` folder in your home folder):
+
+```bash
+rm -rf ~/.scopecraft
+```
+
+Remove the documentation vault and the project mind maps:
+
+```bash
+rm -rf ~/Obsidian/ServiceNowVault
+```
+
+```bash
+rmdir ~/Obsidian
+```
+
+(`rmdir` only removes a folder that is empty. If you keep other Obsidian vaults in that folder, it says `Directory not empty` and leaves it alone.)
+
+Remove the Scopecraft source folder and the test project:
+
+```bash
+rm -rf ~/scopecraft
+```
+
+```bash
+rm -rf ~/acme-widgets
+```
+
+Remove the cloud key from the Keychain (only if you stored one in step 6):
+
+```bash
+security delete-generic-password -s groq
+```
+
+Then delete the key on Groq's website too: go to **console.groq.com**, open **API Keys**, and delete it. If you do not want the account any more, delete it in Groq's settings.
+
+### 14.3 Other project folders
+
+If you ran `scopecraft init` in any other folder, delete these from each of them (or the whole folder, if it was only for testing): the hidden `.scopecraft` folder, `opencode.json` and `AGENTS.md`. For example, for a folder `~/my-project`:
+
+```bash
+rm -rf ~/my-project/.scopecraft ~/my-project/opencode.json ~/my-project/AGENTS.md
+```
+
+**Level A is done here.** For level B, continue.
+
+### 14.4 Remove LM Studio and the downloaded model
+
+Only if LM Studio was not on the Mac before you started. This also frees the space of the model (about 8 to 15 GB).
+
+1. In Finder, open **Applications** and drag **LM Studio** to the Trash.
+2. Remove its models and settings:
+
+   ```bash
+   rm -rf ~/.lmstudio
+   ```
+
+   ```bash
+   rm -rf ~/Library/Application\ Support/LM\ Studio ~/Library/Logs/LM\ Studio
+   ```
+
+   ```bash
+   rm -f ~/Library/Preferences/ai.elementlabs.lmstudio.plist
+   ```
+
+### 14.5 Remove OpenChamber
+
+Only if it was not there before.
+
+1. In Finder, open **Applications** and drag **OpenChamber** to the Trash.
+2. Remove its data:
+
+   ```bash
+   rm -rf ~/Library/Application\ Support/OpenChamber ~/Library/Application\ Support/openchamber ~/.config/openchamber
+   ```
+
+   ```bash
+   rm -rf ~/Library/Caches/dev.openchamber.desktop ~/Library/Caches/dev.openchamber.desktop.ShipIt ~/Library/Caches/@openchamberelectron-updater
+   ```
+
+   ```bash
+   rm -rf ~/Library/HTTPStorages/dev.openchamber.desktop ~/Library/Logs/OpenChamber
+   ```
+
+   ```bash
+   rm -f ~/Library/Preferences/dev.openchamber.desktop.plist
+   ```
+
+### 14.6 Remove Obsidian
+
+Only if it was not there before.
+
+1. In Finder, open **Applications** and drag **Obsidian** to the Trash.
+2. Remove its settings:
+
+   ```bash
+   rm -rf ~/Library/Application\ Support/obsidian
+   ```
+
+   ```bash
+   rm -f ~/Library/Preferences/md.obsidian.plist
+   ```
+
+### 14.7 Remove OpenCode and pipx
+
+Only if they were not there before.
+
+```bash
+brew uninstall opencode-v2
+```
+
+```bash
+brew untap anomalyco/tap
+```
+
+```bash
+rm -rf ~/.local/share/opencode ~/.config/opencode ~/.cache/opencode ~/.local/state/opencode
+```
+
+```bash
+brew uninstall pipx
+```
+
+```bash
+rm -rf ~/Library/Application\ Support/pipx ~/Library/Caches/pipx
+```
+
+Remove the hidden helper folders if they are now empty (folders that still hold other programs' files are left alone):
+
+```bash
+rmdir ~/.local/bin ~/.local/share ~/.local/state ~/.local ~/.config ~/.cache
+```
+
+Some of these may say `Directory not empty` or `No such file or directory`; that is fine.
+
+### 14.8 Remove Homebrew and git
+
+Only if Homebrew was not there before. This removes Homebrew and everything installed with it (including the Python that pipx used):
+
+```bash
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/uninstall.sh)"
+```
+
+It asks you to confirm (type `y`) and for your Mac password. At the end it may list leftover files it could not remove; remove them as it says, or leave them if unsure. Then remove Homebrew's caches and logs:
+
+```bash
+rm -rf ~/Library/Caches/Homebrew ~/Library/Logs/Homebrew
+```
+
+**Git and Apple's command line tools:** only if `git --version` did not work before you started (step 1). This needs your Mac password:
+
+```bash
+sudo rm -rf /Library/Developer/CommandLineTools
+```
+
+### 14.9 Undo the Terminal settings, and clean up
+
+Homebrew (step 1) and pipx (step 3) added lines to two hidden settings files in your home folder. Open each one in TextEdit:
+
+```bash
+open -e ~/.zprofile
+```
+
+```bash
+open -e ~/.zshrc
+```
+
+(If one says it does not exist, skip it.) In TextEdit, delete only these lines, if you see them, and save with **Cmd + S**:
+
+- a line containing `brew shellenv`, and an empty line just above it;
+- a line starting with `# Created by` that mentions `pipx`, and the line right after it containing `.local/bin`.
+
+Leave every other line alone. If a file did not exist before you started and is now empty, you can delete it (for example `rm ~/.zprofile`).
+
+Finally:
+
+1. In your **Downloads** folder, delete the installers and ZIP files you downloaded for this guide.
+2. Empty the **Trash** (Finder > Empty Trash).
+3. Quit Terminal and open it again. Check that the commands are gone (each should say `command not found`, for the tools you removed):
+
+   ```bash
+   scopecraft --version
+   ```
+
+   ```bash
+   opencode --version
+   ```
+
+   ```bash
+   brew --version
+   ```
+
+**What cannot be removed this way.** macOS itself keeps small traces that no app uninstall clears: entries in the system logs, the list of recently opened apps and files, and records that apps were downloaded and opened. They hold no Scopecraft data, settings or project content.

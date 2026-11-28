@@ -43,6 +43,8 @@ Checks 1 and 2 were done on 2026-11-29. This check runs on another Mac that has 
 2. On the second Mac, follow `docs/setup.md` from step 1, **using only what it says** (including installing LM Studio and downloading the model). Write down every step that was unclear, wrong or failed, with the exact message.
 3. Use a new project folder with synthetic content, for example `~/acme-widgets` containing the `widget.js` from setup.md step 11.
 
+If someone else does this run, give them `docs/setup-test-report.md`: it asks for everything below in plain language (and tells them never to paste a key). Paste their filled-in report into a `/resume-milestone M8` session.
+
 Paste back:
 
 - each unclear or failed step, with the exact error;

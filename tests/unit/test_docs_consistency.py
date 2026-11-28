@@ -1,7 +1,8 @@
 """The user-facing docs name only real commands, flags and config keys (M8).
 
-Scans code spans and fenced code blocks in README.md, docs/setup.md,
-docs/PROJECT_OVERVIEW.md, templates/AGENTS.md and section 7 of docs/EXECUTION_PLAN.md:
+Scans code spans and fenced code blocks in README.md, docs/setup.md, the tester's
+report form docs/setup-test-report.md, docs/PROJECT_OVERVIEW.md, templates/AGENTS.md
+and section 7 of docs/EXECUTION_PLAN.md:
 
 * every `scopecraft <command> [<subcommand>]` exists in the Typer app, and every
   `--flag` after it is an option of that command;
@@ -31,6 +32,7 @@ REPO = Path(__file__).resolve().parents[2]
 DOCS = {
     "README.md": REPO / "README.md",
     "docs/setup.md": REPO / "docs" / "setup.md",
+    "docs/setup-test-report.md": REPO / "docs" / "setup-test-report.md",
     "docs/PROJECT_OVERVIEW.md": REPO / "docs" / "PROJECT_OVERVIEW.md",
     "templates/AGENTS.md": REPO / "templates" / "AGENTS.md",
     "docs/EXECUTION_PLAN.md §7": REPO / "docs" / "EXECUTION_PLAN.md",
@@ -43,6 +45,8 @@ _COMMAND_RE = re.compile(r"(?<![\w-])scopecraft((?:[ \t]+[^\s|;&`)]+)*)")
 _KEY_RE = re.compile(
     r"(?<![\w/.-])(instance|docs|search|local|proxy|cloud|redaction|mindmap)\.([A-Za-z]+)\b(?!\.)"
 )
+#: `mindmap.canvas` and the like are file names, not config keys.
+_FILE_SUFFIXES = frozenset({"canvas", "md", "json", "yaml", "yml", "py", "sqlite", "js", "txt"})
 _CAMEL_RE = re.compile(r"^[a-z]+(?:[A-Z][a-z0-9]*)+$")
 
 
@@ -110,8 +114,8 @@ def command_problems(code: str) -> list[str]:
             path.append(rest[0])
             rest = rest[1:]
         if _subcommands(command) is not None and rest and not rest[0].startswith("-"):
-            if command is root and not re.fullmatch(r"[a-z][a-z-]*", rest[0]):
-                continue  # `scopecraft 0.1.0`, `scopecraft <command>` and the like
+            if not re.fullmatch(r"[a-z][a-z-]*", rest[0]):
+                continue  # output such as `scopecraft proxy 0.1.0 listening`, or `<command>`
             problems.append(f"`{' '.join([*path, rest[0]])}` is not a command")
             continue
         known = _options(command)
@@ -128,7 +132,7 @@ def key_problems(code: str) -> list[str]:
     return [
         f"`{section}.{key}` is not a global config key"
         for section, key in _KEY_RE.findall(code)
-        if key not in keys[section]
+        if key not in keys[section] and key not in _FILE_SUFFIXES
     ]
 
 
@@ -196,5 +200,6 @@ def test_the_checker_accepts_real_names() -> None:
         assert command_problems(code) == [], code
     for key in ("cloud.apiKeyEnv", "local.maxContextTokens", "docs.exclude", "mindmap.outputDir"):
         assert key_problems(key) == [], key
-    # File names are not config keys.
-    assert key_problems("proxy/cloud.py redaction.map.json docs/setup.md") == []
+    # File names and program output are not config keys or commands.
+    assert key_problems("proxy/cloud.py redaction.map.json docs/setup.md mindmap.canvas") == []
+    assert command_problems("scopecraft proxy 0.1.0 listening on http://127.0.0.1:8787") == []
