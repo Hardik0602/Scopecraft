@@ -79,11 +79,17 @@ servicenow-assist/
 │   │   ├── index.py                # SQLite FTS5 index: location, full build, incremental docs update (M3)
 │   │   └── search.py               # query the index, de-duplicate, format results for the agent (M3)
 │   ├── proxy/
-│   │   ├── app.py                  # FastAPI app: /p/<projectId>/v1/..., /v1/..., /health, /approve
-│   │   ├── router.py               # routing rules -> local | cloud
-│   │   ├── upstream.py             # local and cloud clients (streaming)
+│   │   ├── app.py                  # FastAPI app: /p/<projectId>/v1/..., /v1/..., /health, /approve, /cloud/status
+│   │   ├── router.py               # project identification and routing rules -> local | cloud
+│   │   ├── upstream.py             # local client (streaming), prompt estimate
 │   │   ├── filters.py              # strip a leading thinking block from local answers (M4)
-│   │   └── approval.py             # pending-approval queue, terminal prompt, local web page
+│   │   ├── cloud_route.py          # the cloud route of one request: redact, size, approve, send, restore (M6)
+│   │   ├── cloud.py                # redaction glue: map git-ignore check, worker thread, restore (M6)
+│   │   ├── cloud_client.py         # OpenAI-compatible cloud client: retry, fallback, streaming (M6)
+│   │   ├── limits.py               # request and token limits, sliding windows (M6)
+│   │   ├── approval.py             # pending-approval queue and duplicate replay (M6)
+│   │   ├── approval_terminal.py    # terminal approval prompt (M6)
+│   │   └── approval_web.py         # local approval page and macOS notification (M6)
 │   ├── redaction/
 │   │   ├── engine.py               # detect + replace + restore
 │   │   ├── profile.py              # load/validate redaction profile
@@ -212,7 +218,8 @@ search:
   topK: 5                     # results one search returns, 1 to 10 (also the most `search_vault` returns)
   maxResultChars: 2000        # cap on the text one search returns (200 to 20000), so the local model's context stays small
 local:
-  endpoint: http://127.0.0.1:1234/v1      # LM Studio server
+  endpoint: http://127.0.0.1:1234/v1      # LM Studio server; must be loopback (local requests are not redacted)
+  allowNonLoopback: false                 # true only for a trusted server on another machine (M6)
   model: gemma-4-26b-a4b-it-qat-mlx    # D4; fallback qwen2.5-coder-14b-instruct-mlx if memory is tight
   maxContextTokens: 16384     # LM Studio must load the model with at least this context length
   requestTimeoutSeconds: 300  # how long the proxy waits for LM Studio on one request (1 to 3600)
@@ -230,6 +237,11 @@ cloud:
   model: openai/gpt-oss-120b        # best cloud model in M0 (A10, D5)
   fallbackModels: []                # tried in order on 403/404/410/429/5xx or empty replies; add models only after they are confirmed working (see 7.4a)
   maxRequestsPerMinute: 25          # Groq free plan: 30 RPM, 8,000 tokens/min, 200,000 tokens/day (Q8)
+  maxTokensPerMinute: 8000          # a request estimated above it is refused before approval (Q8, D14)
+  maxTokensPerDay: 200000           # counted over the last 24 hours by the running proxy (D14)
+  tokenEstimateFactor: 1.0          # chars/4 prompt estimate x this for the cloud limits (1.0 to 3.0)
+  requestTimeoutSeconds: 120        # how long the proxy waits for the provider on one request
+  maxRetryWaitSeconds: 30           # longest Retry-After honoured before the single retry
   apiKeyEnv: GROQ_API_KEY           # env var NAME, never the key; set only where the proxy runs
   requireApproval: true             # pause and ask before any cloud send
   approvalMode: terminal            # terminal | web
@@ -240,6 +252,7 @@ cloud:
 redaction:
   defaultProfile: ~/.scopecraft/redaction/default.yaml   # holds company terms; never inside a repo; format in 7.6
   secretsScan: true           # second-pass secrets scan; cannot be turned off (false is rejected)
+  mapLockTimeoutSeconds: 10   # how long a cloud request waits for the project's map lock before it is blocked
 mindmap:
   outputDir: ""               # blank = <docs.vaultPath>/projects ; set another Obsidian vault folder to keep confidential project maps separate
 ```
@@ -266,7 +279,7 @@ mindmap:
 
 **Project settings live only here.** `scopecraft init` asks the user for `projectName`, `isConfidential`, `allowCloud`, `appScope`, `snRelease` and `targetModule` and writes them to this file. `templates/AGENTS.md` never holds these values; it tells the assistant to read this file and never edit it. The user changes settings by rerunning `scopecraft init` or editing the file.
 
-**Merge rules:** project values override global values; `snRelease: null` inherits `instance.release`; `redactionProfilePath: null` uses `redaction.defaultProfile`. Effective cloud use for a request is allowed only if `cloud.enabled` AND `project.allowCloud` are both true AND the request's project was identified (6a).
+**Merge rules:** project values override global values; `snRelease: null` inherits `instance.release`; `redactionProfilePath: null` uses `redaction.defaultProfile`. Effective cloud use for a request is allowed only if `cloud.enabled` AND `project.allowCloud` are both true AND the request's project was identified (6a), AND the proxy has the key AND at least one cloud model is allowed. `allowedCloudModels` (D14): empty means `cloud.model` and `cloud.fallbackModels`; a non-empty list narrows them (the config's order is kept); if none is left, cloud is blocked (`no_allowed_model`).
 
 ### 6a. Project identification
 
@@ -281,6 +294,7 @@ The proxy is one process shared by every project, but `allowCloud`, `isConfident
 * Reject any config field that looks like a literal API key; `apiKeyEnv` must be an environment variable name. Error messages name the field but never echo the value.
 * Unknown keys and wrong types are errors (no type coercion: `"yes"` is not a boolean, `"120"` is not an integer); the message gives the field path and a fix.
 * `proxy.listen` must bind to loopback (`127.0.0.1` or `::1`, written `[::1]:8787`) unless the user passes an explicit `--allow-non-loopback` flag.
+* `local.endpoint` must be on this machine (`127.0.0.1`, `::1` or `localhost`) unless `local.allowNonLoopback: true`: the local route sends content unredacted.
 * `cloud.baseUrl` and `docs.repo` must be `https://`; no URL in the config may contain a user name or password. `cloud.failClosed` and `redaction.secretsScan` must be `true`; `false` is rejected.
 * Expand `~` and resolve paths (environment variables are not expanded, so `$GROQ_API_KEY` can never become a path that messages print); refuse paths that escape expected roots when writing the vault.
 * `search.indexPath` must not be inside `docs.vaultPath` or `docs.clonePath`. Every index command checks this, and `vault sync` refuses to start, before any git or vault work, when it is wrong.
@@ -340,16 +354,16 @@ The proxy is one process shared by every project, but `allowCloud`, `isConfident
 
 ### 7.3 Proxy (`scopecraft proxy start`)
 
-* Expose OpenAI-compatible endpoints per project: `POST /p/<projectId>/v1/chat/completions` (streaming and non-streaming) and `GET /p/<projectId>/v1/models`, plus `GET /health` and the approval page (7.5). The same endpoints without `/p/<projectId>` are served **local only** (6a).
+* Expose OpenAI-compatible endpoints per project: `POST /p/<projectId>/v1/chat/completions` (streaming and non-streaming) and `GET /p/<projectId>/v1/models`, plus `GET /health`, the approval pages (`/approve`, `/approve/<id>`, web mode only, 7.5) and `GET /cloud/status` (for `scopecraft doctor`: cloud settings, whether the proxy has the key, the provider's model list, usage; never the key or content). The same chat and model endpoints without `/p/<projectId>` are served **local only** (6a).
 * Identify the project for every request as in 6a before any routing decision.
 * Pass through tool/function-calling fields unchanged for local requests; for cloud requests, redact tool call arguments and tool results too.
 * Default route: local (LM Studio). Escalate to cloud per routing rules (7.4) only when effective cloud use is allowed.
 * Never forward the agent's own provider credentials. The proxy holds the cloud key (read from the env var named in config, or the Keychain).
-* Bind to loopback only. Support the optional `proxy.localToken` header check so other local processes cannot use the proxy by accident: when it is set, chat and model requests must send it in the `X-Scopecraft-Token` header (compared in constant time); `/health` does not need it. Reject any request whose `Host` header is not `127.0.0.1`, `localhost`, `::1` or the configured listen host (403), so a web page cannot reach the proxy through DNS rebinding.
-* The proxy chooses the model: it ignores the request's `model` field and sends `local.model` (M6: `cloud.model` on the cloud route); `/v1/models` lists only that model. It fills in `local.requestDefaults` the request leaves out and caps `max_completion_tokens` / `max_tokens` so a chars/4 prompt estimate plus the answer fit in `local.maxContextTokens` (never below 256; a request with no cap gets `max_tokens`). Everything else passes through unchanged; the agent's own headers are never forwarded.
+* Bind to loopback only. Support the optional `proxy.localToken` header check so other local processes cannot use the proxy by accident: when it is set, chat and model requests must send it in the `X-Scopecraft-Token` header (compared in constant time); `/health` does not need it. Reject any request whose `Host` header is not `127.0.0.1`, `localhost`, `::1` or the configured listen host (403), so a web page cannot reach the proxy through DNS rebinding. Chat requests must also be sent as `application/json` (else 415 `bad_content_type`) and carry no `Origin` or a loopback one (else 403 `bad_origin`), so a web page's no-preflight POST cannot use the proxy (M6).
+* The proxy chooses the model: it ignores the request's `model` field and sends `local.model`, or on the cloud route `cloud.model` and then each fallback; `/v1/models` lists only the local model. It fills in `local.requestDefaults` the request leaves out and caps `max_completion_tokens` / `max_tokens` so a chars/4 prompt estimate plus the answer fit in `local.maxContextTokens` (never below 256; a request with no cap gets `max_tokens`). Everything else passes through unchanged; the agent's own headers are never forwarded.
 * Remove a thinking block the local server left in the answer text: when a local answer *starts* with a `local.stripLeadingBlocks` start marker (default Gemma 4's `<|channel>` ... `<channel|>`), the block is dropped from `content`, also when it is split across stream chunks. Text later in an answer is never touched, `reasoning_content` and tool calls pass through, and a block whose end marker never arrives is sent unchanged.
-* Every response carries `X-Scopecraft-Route` (`local` in M4) and `X-Scopecraft-Cloud` (`allowed`, or `blocked; reason=<code>`, e.g. `no_project_id`, `unknown_project`, `allow_cloud_false`, `cloud_disabled`). Errors use the OpenAI shape `{"error": {"message", "type", "code"}}`; a stream that breaks part-way ends with one `data: {"error": ...}` event. Each request writes one metadata-only log line to the proxy's stderr; uvicorn's access log is off.
-* Redacting logger: logs never contain raw prompts, redaction maps or keys. Log metadata only (project id, route chosen, token counts, latency, redaction counts, approval outcome).
+* Every response carries `X-Scopecraft-Route` (`local`, `cloud`, or `none` when the request was refused) and `X-Scopecraft-Cloud` (`allowed`, or `blocked; reason=<code>`, e.g. `no_project_id`, `unknown_project`, `allow_cloud_false`, `cloud_disabled`, `cloud_no_key`, `no_allowed_model`), plus `X-Scopecraft-Trigger` when a routing rule matched. Errors use the OpenAI shape `{"error": {"message", "type", "code"}}`; a stream that breaks part-way ends with one `data: {"error": ...}` event. Each request writes one metadata-only log line to the proxy's stderr; uvicorn's access log is off.
+* Redacting logger: logs never contain raw prompts, redaction maps or keys. Log metadata only (project id, route chosen, token counts, latency, redaction counts, approval outcome). The cloud route writes one `cloud_call` line per send (trigger, approval outcome, placeholders per kind, attempts, the model by position, unknown placeholders, usage) and one `request` line per requester (`joined=true` for a duplicate, 7.5).
 
 ### 7.4 Routing rules (`proxy/router.py`)
 
@@ -364,7 +378,7 @@ Decide with explicit, testable rules, not model self-assessment:
 
 Content triggers look only at the latest user message, never at the system prompt, tool output or earlier history; otherwise one `/cloud` or one keyword would send every later turn to the cloud. The `/cloud` marker is removed from the message before it is sent anywhere.
 
-If the chosen route is cloud but cloud is not allowed (disabled, `allowCloud: false`, unidentified project, or no key), return a clear error to the agent and **do not** fall back silently. Log the decision without content.
+If the chosen route is cloud but cloud is not allowed (disabled, `allowCloud: false`, unidentified project, no key, or no allowed model), `user_request` and `context_overflow` return a clear error to the agent (403, nothing sent anywhere); `complex_architecture` stays local and `local_error` returns the local error, with the block reason in `X-Scopecraft-Cloud`. Nothing falls back silently: the reason is always in the header and the log, never content. `/cloud` while the `user_request` trigger is turned off is refused (`trigger_disabled`). Precedence: `user_request`, then `context_overflow`, then `complex_architecture`. The `/cloud` marker is a leading word of the latest user message (its first text part); it is removed from every user message, because OpenCode keeps it in history, and after a tool result the latest user message is still the `/cloud` one, so a whole turn stays on the cloud (each request approved on its own). `local_error` is checked only when cloud is allowed: the local stream is held until its first answer chunk, so an upstream error, an empty reply or a stream that ends or breaks before any answer can still go to the cloud (D14).
 
 ### 7.4a Cloud provider: Groq (D5)
 
@@ -378,13 +392,13 @@ The cloud provider is Groq's API (console.groq.com), an OpenAI-compatible interf
 | `openai/gpt-oss-20b` | Probe passed (tool call) | Quality not tested; candidate fallback |
 | `qwen/qwen3.8-27b` | Probe passed (tool call) | Quality not tested; candidate fallback |
 
-Only add a model to `fallbackModels` after a direct test call succeeds and its answers have been checked. A failing model is often a 404 (ID changed or removed), a 410 (model retired: NVIDIA returned this for its old default), or a 429 or timeout. `scopecraft doctor` should send one tiny test request per configured model and print the HTTP status for each, so the cause is visible. **[VALIDATE]** IDs against the provider's live `/models` list; lineups change often.
+Only add a model to `fallbackModels` after a direct test call succeeds and its answers have been checked. A failing model is often a 404 (ID changed or removed), a 410 (model retired: NVIDIA returned this for its old default), or a 429 or timeout. `scopecraft doctor` asks the running proxy (`GET /cloud/status`), which lists the provider's models (`GET /models`, no prompt content), and fails when a configured model is not listed, the key is rejected (401) or the Cloudflare block applies (D14; the guide first asked for one test chat request per model, which would send content and need an approval). **[VALIDATE]** IDs against the provider's live `/models` list; lineups change often.
 
-**Working with one model:** with a single working model there is no cloud fallback chain. If it returns 429, 5xx or an empty reply, the proxy must retry once with backoff (honouring `Retry-After`), then return a clear error (or continue locally if the request allows), never loop. Tool calls through the proxy must be tested in M6; a direct tool call working does not prove the proxy path works.
+**Retry and fallback (D14):** the same model is retried once on 429, 5xx or an empty reply, after `Retry-After` (at most `cloud.maxRetryWaitSeconds`; a longer one skips the retry) or a 2 s jittered backoff; a 429's `Retry-After` also pauses every cloud send. The next model in `fallbackModels` is tried on 403, 404, 410, 429, 5xx, an empty reply or a timeout (a timeout is not retried on the same model). The client stops at once on 400, 401 (key rejected), 413 (too large for the plan; every model shares the limit), the Cloudflare block and network failures. With no model left it returns one clear error and never loops. One approval covers the retry and the fallbacks of the same payload. A streamed reply is held until its first answer chunk, so every failure up to then is a clean error. Tool calls through the proxy must be tested on the Mac; a direct tool call working does not prove the proxy path works.
 
 **Known caveats the implementation must handle**
 * **Terms:** Groq's Services Agreement allows business use, forbids Groq from training on inputs or outputs (§4.2), and keeps nothing by default except abuse and reliability logs for up to 30 days; data is processed in the US. The user must still check that each client's contract allows sending (redacted) code to a third party; `allowCloud: false` is the setting for projects where it does not. Do not point the proxy at NVIDIA's free endpoints for client work: their trial terms forbid confidential data and allow NVIDIA to use prompts to improve its models (A11).
-* **Token limits (Q8):** the free plan caps `gpt-oss-120b` at 30 requests and 8,000 tokens a minute and 200,000 tokens a day. OpenCode requests are about 3K to 8K tokens, and `context_overflow` requests are larger than the local 16K context, so they may not fit at all. The proxy must enforce `maxRequestsPerMinute` with a token-bucket limiter, refuse requests it can tell are too large with a clear message, and back off with jitter on HTTP 429.
+* **Token limits (Q8, D14):** the free plan caps `gpt-oss-120b` at 30 requests and 8,000 tokens a minute, 1,000 requests and 200,000 tokens a day. Measured on 2026-11-28: a request over 8,000 tokens is rejected outright (HTTP 413 `rate_limit_exceeded`, nothing counted); `max_tokens` is not reserved (Groq counts the tokens used); chars/4 underestimates plain prose by 8% to 18% but overestimates real OpenCode and OpenChamber requests (mostly JSON tool definitions) by 16% to 21%, so `cloud.tokenEstimateFactor` defaults to 1.0; Groq refills its limits continuously, not per calendar day. The proxy therefore sizes the prompt as chars/4 × `cloud.tokenEstimateFactor`, refuses before approval a request over `maxTokensPerMinute` (413 `too_large_minute`) or over what is left of `maxTokensPerDay` in the last 24 hours (429 `day_limit`, saying when enough is freed), and otherwise waits until the request fits sliding 60-second windows of `maxRequestsPerMinute` and `maxTokensPerMinute` (429 `limit_wait_timeout` past `cloud.requestTimeoutSeconds`). Every send counts, a retry and a fallback included; a send the provider rejected uses none, and the provider's usage replaces the estimate. The agent's answer length is passed unchanged. Usage is in memory and starts at 0 when the proxy restarts.
 * **User-Agent:** Groq is behind Cloudflare, which rejects Python's default `Python-urllib` agent with 403 "error code: 1010" before the key is checked. The client must send `User-Agent: scopecraft/<version>`, and a 403 with that body must not be reported as a key or model-access problem.
 * **Reasoning output:** `gpt-oss-120b` returns a separate reasoning field. The proxy passes through only what the OpenAI-compatible response format defines and never logs reasoning text.
 * **Tool calling:** verified only by direct calls in M0. M6 must test tool calls through the proxy; a model that fails them must not be used for agent sessions.
@@ -398,12 +412,16 @@ Only add a model to `fallbackModels` after a direct test call succeeds and its a
 1. A cloud route is chosen, redaction succeeds, and the secrets second pass is clean.
 2. The proxy stores the redacted payload as a pending approval with an id and a deadline (`approvalTimeoutSeconds`).
 3. It asks the user:
-   * `approvalMode: terminal` (default): print the project name, the redacted payload and a prompt in the proxy's terminal; accept `y` / `n`.
-   * `approvalMode: web`: serve the payload at `http://127.0.0.1:<port>/approve/<id>` with Approve and Deny buttons, and send a macOS notification pointing to it. Loopback only; the page must not load any external resources.
-4. The original request waits. Send periodic keep-alive data on streaming requests if needed so the agent does not time out. **[VALIDATE]** how long OpenCode waits on a pending request; if it is too short, return a clear "waiting for approval, please retry" error instead and keep the pending approval alive.
+   * `approvalMode: terminal` (default): print the project name and id, the trigger, every model that may receive it, the estimated tokens, the placeholder counts and the exact redacted payload in the proxy's terminal, one approval at a time, oldest first; only `y` or `yes` approves. A line typed within 1 s of a prompt appearing is ignored (type-ahead cannot approve the next request), control and format characters in the payload are printed escaped, and closed stdin denies everything.
+   * `approvalMode: web`: serve the payload at `http://127.0.0.1:<port>/approve/<id>` (all waiting: `/approve`) with Approve and Deny buttons, and send a macOS notification (and a line in the proxy's terminal) naming only the project id and the URL. Loopback only; a decision needs an `Origin` naming the proxy itself and the record's own CSRF token; the page has a CSP that allows no scripts and no external resources, cannot be framed, and does not need `proxy.localToken`.
+4. The original request waits; no keep-alive is sent. Confirmed in M0 (A4): OpenCode and OpenChamber waited 600 s and 150 s on a silent request. With approval on, no error is returned while the user can still answer.
 5. **Approve:** send the redacted payload, restore placeholders in the reply, continue. **Deny, timeout, or any error:** send nothing and return a clear error to the agent.
 
-Rules: never send before an explicit approval when the setting is on; the approval record stores the payload only in memory (never on disk, never in logs); an approval applies to one payload, not to later ones. When `requireApproval` is false, redaction and fail-closed still apply, and the log records that approval was skipped by configuration.
+Rules: never send before an explicit approval when the setting is on; the approval record stores the payload only in memory (never on disk, never in logs) and drops it once decided; an approval applies to one payload, not to later ones (it covers that payload's retry and fallback models, which the prompt names). No front end, or one that fails, is a denial. When `requireApproval` is false, redaction and fail-closed still apply, and the log records that approval was skipped by configuration.
+
+**Duplicates (Q7, D14):** `opencode run` sends a byte-identical copy of a pending request (A4). Work is keyed by a hash of the project id and the redacted payload: an identical request joins the pending one (one approval, one cloud send) and gets the same reply, replayed from memory. The work runs on its own, so a requester that disconnects does not cancel it for the other. A later identical request, after the reply is complete, is new work.
+
+**Before the cloud call:** the project's redaction map must be git-ignored when it sits inside a git working tree (`git check-ignore`); otherwise the request is blocked with `redaction_map_not_ignored`. Redaction runs in a worker thread and waits at most `redaction.mapLockTimeoutSeconds` for the map lock. A cloud reply with an invented placeholder in tool-call arguments is not passed on (`cloud_reply_unknown_placeholder`); in text it shows as `[unknown: KIND_n]`.
 
 ### 7.6 Redaction engine (`redaction/*`)
 
@@ -459,13 +477,13 @@ Rules: never send before an explicit approval when the setting is on; the approv
 
 | Command | Purpose |
 |---|---|
-| `scopecraft doctor [--project-dir DIR]` | Check config, LM Studio reachability, proxy status, API key env var present (name only, never print the value), vault freshness, git, optional tools, and the project registry (paths that no longer exist); print fixes; exit 1 on any failure. Built in M1: Python, config, git, LM Studio (`GET /models`, is `local.model` served), key variable, redaction profile, current project (valid, registered), registry. Added in M2: vault freshness (manifest `checkedAt` against `docs.syncWarnAfterDays`). Added in M3: search index (exists, built for the current settings, docs note count matches the vault). Added in M4: proxy status (`GET /health` on `proxy.listen`: running and the same version as the CLI; not running is a warning). and LM Studio's loaded context (`/api/v0/models`: warn when `local.model` is not loaded or its `loaded_context_length` is below `local.maxContextTokens`; servers without that endpoint are not checked). Added in M5: the redaction profile is parsed and validated (invalid is a failure; missing stays a warning). Added later: cloud model probes (M6), OpenCode provider check (M7/M8) |
+| `scopecraft doctor [--project-dir DIR]` | Check config, LM Studio reachability, proxy status, API key env var present (name only, never print the value), vault freshness, git, optional tools, and the project registry (paths that no longer exist); print fixes; exit 1 on any failure. Built in M1: Python, config, git, LM Studio (`GET /models`, is `local.model` served), key variable, redaction profile, current project (valid, registered), registry. Added in M2: vault freshness (manifest `checkedAt` against `docs.syncWarnAfterDays`). Added in M3: search index (exists, built for the current settings, docs note count matches the vault). Added in M4: proxy status (`GET /health` on `proxy.listen`: running and the same version as the CLI; not running is a warning). and LM Studio's loaded context (`/api/v0/models`: warn when `local.model` is not loaded or its `loaded_context_length` is below `local.maxContextTokens`; servers without that endpoint are not checked). Added in M5: the redaction profile is parsed and validated (invalid is a failure; missing stays a warning). Added in M6: `cloud`, asked through the running proxy (`GET /cloud/status`; doctor never calls the provider): whether the proxy has the key, whether the provider lists each configured model (401, the Cloudflare block or a missing model fail), the approval mode and the last 24 hours' usage; SKIP when the proxy is not running. Added later: OpenCode provider check (M7/M8) |
 | `scopecraft init` | Ask for the project settings and write `.scopecraft/project.json` with a new `projectId`; register the project in `~/.scopecraft/projects.json`; create the state file; create the mind map in the Obsidian vault (with the cloud-sync warning from 7.7); print (or offer to write) the project's OpenCode config: the provider entry for the project URL (6a) plus the trimmed `policies` and `permissions` from 7.9; offer to copy `templates/AGENTS.md` into the project as `AGENTS.md` if absent; remind about `.gitignore`. Rerunning it on an initialized project shows the current settings and lets the user change them, keeping `projectId` |
 | `scopecraft vault sync` | Build/update vault and update its search index (7.1) |
 | `scopecraft vault reindex [--release R]` | Rebuild the search index from files on disk, including `custom/` (7.2) |
 | `scopecraft vault search "<q>" [-k N] [--release R]` | Query the index; prints exactly what `search_vault` returns (7.2) |
 | `scopecraft mcp serve [--project-dir DIR]` | Run the `search_vault` MCP server on stdin/stdout; OpenCode starts it (7.2, 7.9) |
-| `scopecraft proxy start [--allow-non-loopback]` | Run the proxy in the foreground until Ctrl-C; prints the listen address and the project URL format, warns if LM Studio does not serve `local.model`, and exits with a clear error if the port is taken (7.3) |
+| `scopecraft proxy start [--allow-non-loopback]` | Run the proxy in the foreground until Ctrl-C; prints the listen address, the project URL format and a cloud line (provider, models, whether `cloud.apiKeyEnv` is set, never its value, and the approval mode), warns if LM Studio does not serve `local.model`, and exits with a clear error if the port is taken. In terminal mode it asks for cloud approvals in this terminal (7.3, 7.5) |
 | `scopecraft state add` | Append a state entry and regenerate the mind map (7.7) |
 | `scopecraft mindmap update` | Regenerate the Obsidian Canvas mind map from the state file |
 | `scopecraft redact-preview <file> [--project-dir DIR]` | Show what would be sent to the cloud for a file, using the project's profile and map; changes nothing (7.6) |
@@ -590,11 +608,11 @@ Work one milestone at a time. Stop for the user's review at the end of each.
 * ~~Does the docs repo have a `brazil` branch?~~ Answered in M0: yes, and it is the default branch; no `docs.branchMap` entry needed (D2).
 * ~~Is `nvidia/nemotron-3-super-120b-a12b` good enough on ServiceNow prompts and tool calls, and why do the other shortlisted models not work?~~ Answered in M0: it and two others were retired (HTTP 410); Groq `openai/gpt-oss-120b` tested best (A10, D5).
 * ~~Do NVIDIA's free-endpoint terms allow the user's intended use?~~ Answered in M0: no for client work (trial only, no confidential data, prompts may be used to improve NVIDIA's models; A11). Provider switched to Groq (D5).
-* How should the proxy handle Groq's free-plan token limits (8,000 a minute, 200,000 a day) when requests are large? Proposed answer in `docs/decisions.md` Q8 (decide in M6).
+* ~~How should the proxy handle Groq's free-plan token limits when requests are large?~~ Answered in M6 (Q8, D14): measured on 2026-11-28, refused before approval when too large, sliding windows otherwise.
 * ~~Final project name?~~ Answered in M0: Scopecraft, CLI `scopecraft` (D7).
 * ~~Which local model gives acceptable speed and quality on the target Mac?~~ Answered in M0: Gemma 4 26B A4B, with Qwen2.5 Coder 14B as the lighter fallback (D4).
 * ~~Does OpenCode's base prompt fit in `local.maxContextTokens` (A13)?~~ Answered in M0: only with a trimmed OpenCode config; default raised to 16384 (D3).
 * ~~Can each project point OpenCode at its own proxy URL or header (A14)?~~ Answered in M0 (A14) and built in M4: the project id is in the provider URL `/p/<projectId>/v1` (Q2, D12).
-* Whether OpenCode tolerates the approval pause (decide after M0 and confirm in M6).
+* Whether OpenCode tolerates the approval pause: yes with the M0 stub (A4: 600 s); to confirm with the real proxy on the Mac (M6).
 * How many files the real docs repo produces, and whether Obsidian stays responsive with them. File count answered in M2: 52,828 notes, 397 MB for brazil (A7); Obsidian responsiveness with the M2 output is still to be checked by the user.
 * ~~Whether the real docs link format can be converted to relative links as designed.~~ Answered in M0 and M2: yes, 234,879 links converted with none broken by the sync (A8).

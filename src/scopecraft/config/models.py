@@ -218,8 +218,21 @@ def _default_strip_blocks() -> list[TextBlock]:
     return [TextBlock(start="<|channel>", end="<channel|>")]
 
 
+def is_loopback_host(host: str) -> bool:
+    """True for `localhost` or a loopback IP address (127.0.0.0/8, ::1)."""
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 class LocalConfig(ConfigModel):
     endpoint: str = "http://127.0.0.1:1234/v1"
+    # The local route sends content unredacted, so its endpoint must be on this
+    # machine unless the user explicitly says otherwise (M6).
+    allow_non_loopback: bool = False
     model: str = Field(default="gemma-4-26b-a4b-it-qat-mlx", min_length=1)
     max_context_tokens: int = Field(default=16384, ge=1024)
     # How long the proxy waits for LM Studio on one request (connect, and each read).
@@ -246,6 +259,17 @@ class LocalConfig(ConfigModel):
                 "these fields"
             )
         return value
+
+    @model_validator(mode="after")
+    def _endpoint_is_loopback(self) -> LocalConfig:
+        host = urlsplit(self.endpoint).hostname or ""
+        if not self.allow_non_loopback and not is_loopback_host(host):
+            raise ValueError(
+                "local.endpoint must be on this machine (127.0.0.1, ::1 or localhost): "
+                "local requests are sent without redaction. Set local.allowNonLoopback: true "
+                "only if that server is trusted with confidential content"
+            )
+        return self
 
 
 class ProxyConfig(ConfigModel):
@@ -290,6 +314,18 @@ class CloudConfig(ConfigModel):
     model: str = Field(default="openai/gpt-oss-120b", min_length=1)
     fallback_models: list[str] = Field(default_factory=list)
     max_requests_per_minute: int = Field(default=25, ge=1)
+    # Provider token limits (Groq free plan: 8,000 a minute, 200,000 a day; Q8).
+    # A request estimated above either is refused before approval.
+    max_tokens_per_minute: int = Field(default=8000, ge=1)
+    max_tokens_per_day: int = Field(default=200000, ge=1)
+    # The prompt estimate (characters / 4) is multiplied by this before the limits
+    # are checked. Measured in M6: chars/4 is 16% to 21% high for real OpenCode and
+    # OpenChamber requests (mostly JSON) and 8% to 18% low for plain prose.
+    token_estimate_factor: float = Field(default=1.0, ge=1.0, le=3.0)
+    # How long the proxy waits for the cloud provider on one request (connect, and each read).
+    request_timeout_seconds: int = Field(default=120, ge=1, le=3600)
+    # Longest `Retry-After` the proxy honours before its single retry; longer waits fail.
+    max_retry_wait_seconds: int = Field(default=30, ge=0, le=600)
     api_key_env: str = "GROQ_API_KEY"
     require_approval: bool = True
     approval_mode: ApprovalMode = "terminal"
@@ -349,7 +385,14 @@ class CloudConfig(ConfigModel):
     def _model_not_in_fallbacks(self) -> CloudConfig:
         if self.model in self.fallback_models:
             raise ValueError("cloud.fallbackModels must not repeat cloud.model")
+        if self.max_tokens_per_day < self.max_tokens_per_minute:
+            raise ValueError("cloud.maxTokensPerDay must not be below cloud.maxTokensPerMinute")
         return self
+
+    @property
+    def models(self) -> tuple[str, ...]:
+        """`model` followed by `fallbackModels`, in the order the proxy tries them."""
+        return (self.model, *self.fallback_models)
 
 
 class RedactionConfig(ConfigModel):
@@ -357,6 +400,8 @@ class RedactionConfig(ConfigModel):
     # The second-pass secrets scan is part of fail-closed redaction, so like
     # `cloud.failClosed` it cannot be turned off; `false` is a config error.
     secrets_scan: Literal[True] = True
+    # How long a cloud request waits for the project's redaction map lock before it is blocked.
+    map_lock_timeout_seconds: int = Field(default=10, ge=1, le=600)
 
 
 class MindmapConfig(ConfigModel):
@@ -423,6 +468,15 @@ class ProjectConfig(ConfigModel):
             raise ValueError(
                 "is used as a folder name: no '/', '\\', leading '.' or surrounding spaces"
             )
+        return value
+
+    @field_validator("allowed_cloud_models")
+    @classmethod
+    def _allowed_cloud_models(cls, value: list[str]) -> list[str]:
+        if any(not name.strip() for name in value):
+            raise ValueError("model names must not be empty")
+        if len(set(value)) != len(value):
+            raise ValueError("lists the same model twice")
         return value
 
     @field_validator("sn_release")

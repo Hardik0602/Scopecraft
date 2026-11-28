@@ -24,7 +24,8 @@ search:
   maxResultChars: 2000        # cap on the text one search returns, so the local model's context stays small (200 to 20000)
 
 local:
-  endpoint: http://127.0.0.1:1234/v1      # LM Studio server
+  endpoint: http://127.0.0.1:1234/v1      # LM Studio server; must be 127.0.0.1, ::1 or localhost (local requests are not redacted)
+  allowNonLoopback: false                 # true only if a server on another machine is trusted with confidential content
   model: gemma-4-26b-a4b-it-qat-mlx      # chosen in M0 (D4); needs ~15 GB. Lighter fallback: qwen2.5-coder-14b-instruct-mlx
   maxContextTokens: 16384                 # OpenCode's trimmed base prompt is ~3K tokens (M0, A13/D3); load the model in LM Studio with at least this context
   requestTimeoutSeconds: 300              # how long the proxy waits for LM Studio on one request (1 to 3600)
@@ -43,7 +44,12 @@ cloud:
   baseUrl: https://api.groq.com/openai/v1   # https only; never put credentials in a URL
   model: openai/gpt-oss-120b  # best cloud model in the M0 test (D5)
   fallbackModels: []          # add models only after a direct test call succeeds
-  maxRequestsPerMinute: 25    # Groq free plan allows 30 RPM; it also caps 8,000 tokens/min and 200,000/day
+  maxRequestsPerMinute: 25    # Groq free plan allows 30 RPM
+  maxTokensPerMinute: 8000    # Groq free plan limit (Q8); a request estimated above it is refused before approval
+  maxTokensPerDay: 200000     # Groq free plan limit; the running proxy counts the last 24 hours (and starts at 0 when restarted)
+  tokenEstimateFactor: 1.0    # the chars/4 prompt estimate is multiplied by this (1.0 to 3.0); chars/4 is already high for agent requests
+  requestTimeoutSeconds: 120  # how long the proxy waits for the cloud provider on one request (1 to 3600)
+  maxRetryWaitSeconds: 30     # longest Retry-After honoured before the single retry (0 to 600)
   apiKeyEnv: GROQ_API_KEY     # NAME of the environment variable, never the key itself.
                               # Set it only in the shell that runs `scopecraft proxy start`, not in your shell profile.
   requireApproval: true       # pause and ask before any cloud send
@@ -56,6 +62,7 @@ cloud:
 redaction:
   defaultProfile: ~/.scopecraft/redaction/default.yaml   # holds your company terms; keep it out of any repo
   secretsScan: true          # second-pass secrets scan before any cloud call; cannot be turned off (false is rejected)
+  mapLockTimeoutSeconds: 10  # how long a cloud request waits for the project's redaction map lock before it is blocked
 
 mindmap:
   outputDir: ""               # blank = <docs.vaultPath>/projects ; set another folder to keep confidential maps out of a synced vault

@@ -450,3 +450,89 @@ def test_project_invalid_values(overrides: dict[str, Any]) -> None:
 def test_project_id_required() -> None:
     with pytest.raises(ValidationError):
         ProjectConfig.model_validate({"projectName": "Acme Widgets"})
+
+
+# --- M6: cloud limits, local endpoint, allowedCloudModels -----------------------
+
+
+def test_cloud_limit_defaults() -> None:
+    cloud = GlobalConfig().cloud
+    assert (cloud.max_tokens_per_minute, cloud.max_tokens_per_day) == (8000, 200000)
+    assert (cloud.request_timeout_seconds, cloud.max_retry_wait_seconds) == (120, 30)
+    assert GlobalConfig().redaction.map_lock_timeout_seconds == 10
+    assert cloud.token_estimate_factor == 1.0
+    assert cloud.models == ("openai/gpt-oss-120b",)
+
+
+@pytest.mark.parametrize(
+    "cloud",
+    [
+        {"maxTokensPerMinute": 0},
+        {"maxTokensPerDay": "200000"},
+        {"maxTokensPerMinute": 9000, "maxTokensPerDay": 8000},
+        {"requestTimeoutSeconds": 0},
+        {"requestTimeoutSeconds": 3601},
+        {"maxRetryWaitSeconds": -1},
+        {"maxRetryWaitSeconds": 601},
+        {"maxRetryWaitSeconds": True},
+    ],
+)
+def test_cloud_limits_rejected(cloud: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        _global({"cloud": cloud})
+
+
+@pytest.mark.parametrize("value", [0, 601, "10"])
+def test_map_lock_timeout_rejected(value: object) -> None:
+    with pytest.raises(ValidationError):
+        _global({"redaction": {"mapLockTimeoutSeconds": value}})
+
+
+def test_cloud_models_order() -> None:
+    cfg = _global({"cloud": {"fallbackModels": ["openai/gpt-oss-20b", "qwen/qwen3.8-27b"]}})
+    assert cfg.cloud.models == ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b")
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://127.0.0.1:1234/v1",
+        "http://127.9.9.9:1234/v1",
+        "http://[::1]:1234/v1",
+        "http://localhost:1234/v1",
+        "http://LOCALHOST:1234/v1",
+    ],
+)
+def test_local_endpoint_loopback_accepted(endpoint: str) -> None:
+    assert _global({"local": {"endpoint": endpoint}}).local.endpoint == endpoint
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://192.168.1.20:1234/v1",
+        "http://lmstudio.acme.test:1234/v1",
+        "https://10.0.0.5/v1",
+        "http://localhost.acme.test/v1",
+    ],
+)
+def test_local_endpoint_non_loopback_rejected(endpoint: str) -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"local": {"endpoint": endpoint}})
+    assert "allowNonLoopback" in str(exc.value)
+    cfg = _global({"local": {"endpoint": endpoint, "allowNonLoopback": True}})
+    assert cfg.local.allow_non_loopback is True
+
+
+@pytest.mark.parametrize("models", [[""], [" "], ["openai/gpt-oss-120b", "openai/gpt-oss-120b"]])
+def test_allowed_cloud_models_rejected(models: list[str]) -> None:
+    with pytest.raises(ValidationError):
+        ProjectConfig.model_validate(
+            {"projectId": "acme-widget-1a2b", "projectName": "Acme", "allowedCloudModels": models}
+        )
+
+
+@pytest.mark.parametrize("value", [0.9, 3.1, "1.2", True])
+def test_token_estimate_factor_rejected(value: object) -> None:
+    with pytest.raises(ValidationError):
+        _global({"cloud": {"tokenEstimateFactor": value}})

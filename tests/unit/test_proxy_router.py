@@ -150,3 +150,12 @@ def test_every_code_is_loggable() -> None:
 def test_unidentified_needs_a_known_code() -> None:
     with pytest.raises(ValueError, match="unknown project reason code"):
         ProjectContext.unidentified("something", code="made_up")
+
+
+def test_no_allowed_cloud_model_blocks(tmp_path: Path) -> None:
+    target = tmp_path / "projects.json"
+    reg.register(
+        PID, _project(tmp_path / "acme", allowedCloudModels=["acme/other"]), registry=target
+    )
+    ctx = identify_request(_cloud(), PID, registry=target)
+    assert (ctx.cloud_allowed, ctx.cloud_block_code) == (False, "no_allowed_model")

@@ -19,6 +19,7 @@ import fcntl
 import json
 import os
 import re
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -237,12 +238,36 @@ def write_map(path: Path, mapping: RedactionMap) -> None:
         ) from None
 
 
+def _lock(fd: int, path: Path, timeout: float | None) -> None:
+    """Take the exclusive lock on `fd`; wait at most `timeout` seconds (None = forever)."""
+    if timeout is None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise MappingError(
+                    f"redaction map {path} has been locked by another request for more than "
+                    f"{timeout:g} s (redaction.mapLockTimeoutSeconds); nothing was sent"
+                ) from None
+            time.sleep(_LOCK_POLL_SECONDS)
+
+
+#: How often a waiting request retries the map lock.
+_LOCK_POLL_SECONDS = 0.05
+
+
 @contextlib.contextmanager
-def open_map(path: Path) -> Iterator[RedactionMap]:
+def open_map(path: Path, *, timeout: float | None = None) -> Iterator[RedactionMap]:
     """Lock the project's map, yield it, and save it if new entries were added.
 
     The lock (`<map>.lock`, `fcntl`) serialises concurrent requests for one project
-    so two requests never number the same original differently. If the body raises,
+    so two requests never number the same original differently. With `timeout`
+    a request waits at most that many seconds for the lock. If the body raises,
     nothing is saved. Any read, lock or write failure raises MappingError.
     """
     lock_path = path.with_name(path.name + ".lock")
@@ -253,7 +278,7 @@ def open_map(path: Path) -> Iterator[RedactionMap]:
         raise MappingError(f"cannot lock redaction map {path} ({exc.__class__.__name__})") from None
     try:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            _lock(fd, path, timeout)
         except OSError as exc:
             raise MappingError(
                 f"cannot lock redaction map {path} ({exc.__class__.__name__})"

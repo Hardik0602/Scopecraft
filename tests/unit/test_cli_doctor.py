@@ -30,8 +30,32 @@ def _models_ok(request: httpx.Request) -> httpx.Response:
         return _proxy_health(request)
     if request.url.path == "/api/v0/models":
         return _lmstudio_models(request)
+    if request.url.path == "/cloud/status":
+        return httpx.Response(200, json=_cloud_status())
     assert request.url.path == "/v1/models"
     return httpx.Response(200, json={"data": [{"id": MODEL}, {"id": "other-model"}]})
+
+
+def _cloud_status(**overrides: Any) -> dict[str, Any]:
+    """The proxy's /cloud/status reply when everything is fine."""
+    data: dict[str, Any] = {
+        "enabled": True,
+        "provider": "groq",
+        "models": ["openai/gpt-oss-120b"],
+        "keyVariable": "GROQ_API_KEY",
+        "keyPresent": True,
+        "requireApproval": True,
+        "approvalMode": "terminal",
+        "pendingApprovals": 0,
+        "usage": {"tokensLastDay": 1200, "maxTokensPerDay": 200000, "requestsLastDay": 3},
+        "modelList": {
+            "status": 200,
+            "clientBlocked": False,
+            "listed": {"openai/gpt-oss-120b": True},
+        },
+    }
+    data.update(overrides)
+    return data
 
 
 def _lmstudio_models(
@@ -389,3 +413,98 @@ def test_git_missing(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_python_check_ok() -> None:
     assert doctor.check_python().status is Status.OK
+
+
+# --- cloud (M6): asked through the running proxy ------------------------------------
+
+
+def _cloud_check(
+    mock_http: Callable[[Handler], None],
+    reply: httpx.Response | Exception,
+    config: dict[str, Any] | None = None,
+) -> doctor.Check:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        assert str(request.url) == "http://127.0.0.1:8787/cloud/status"
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    mock_http(handler)
+    check = doctor.check_cloud(GlobalConfig.model_validate(config or {}))
+    assert all(r.url.host == "127.0.0.1" for r in seen)  # doctor never calls the provider
+    return check
+
+
+def test_cloud_ok(mock_http: Callable[[Handler], None]) -> None:
+    check = _cloud_check(mock_http, httpx.Response(200, json=_cloud_status()))
+    assert check.status is doctor.Status.OK
+    assert "openai/gpt-oss-120b" in check.detail and "1200 of 200000" in check.detail
+
+
+def test_cloud_disabled_is_skipped(mock_http: Callable[[Handler], None]) -> None:
+    mock_http(_refused)
+    check = doctor.check_cloud(GlobalConfig.model_validate({"cloud": {"enabled": False}}))
+    assert check.status is doctor.Status.SKIP
+
+
+def test_cloud_skipped_when_the_proxy_is_not_running(mock_http: Callable[[Handler], None]) -> None:
+    check = _cloud_check(mock_http, httpx.ConnectError("refused"))
+    assert check.status is doctor.Status.SKIP and "proxy start" in check.fix
+
+
+def test_cloud_key_missing_in_the_proxy(mock_http: Callable[[Handler], None]) -> None:
+    reply = httpx.Response(200, json=_cloud_status(keyPresent=False, modelList=None))
+    check = _cloud_check(mock_http, reply)
+    assert check.status is doctor.Status.WARN and "$GROQ_API_KEY" in check.detail
+
+
+def test_cloud_model_not_listed_fails(mock_http: Callable[[Handler], None]) -> None:
+    listing = {
+        "status": 200,
+        "clientBlocked": False,
+        "listed": {"openai/gpt-oss-120b": True, "openai/gpt-oss-20b": False},
+    }
+    reply = httpx.Response(200, json=_cloud_status(modelList=listing))
+    check = _cloud_check(mock_http, reply, {"cloud": {"fallbackModels": ["openai/gpt-oss-20b"]}})
+    assert check.status is doctor.Status.FAIL
+    assert "openai/gpt-oss-20b" in check.detail and "openai/gpt-oss-120b" not in check.detail
+
+
+def test_cloud_key_rejected_fails(mock_http: Callable[[Handler], None]) -> None:
+    listing = {"status": 401, "clientBlocked": False, "listed": {}}
+    check = _cloud_check(mock_http, httpx.Response(200, json=_cloud_status(modelList=listing)))
+    assert check.status is doctor.Status.FAIL and "401" in check.detail
+
+
+def test_cloud_firewall_block_is_not_a_key_problem(mock_http: Callable[[Handler], None]) -> None:
+    listing = {"status": 403, "clientBlocked": True, "listed": {}}
+    check = _cloud_check(mock_http, httpx.Response(200, json=_cloud_status(modelList=listing)))
+    assert check.status is doctor.Status.FAIL and "not a key or model problem" in check.detail
+
+
+def test_cloud_provider_unreachable(mock_http: Callable[[Handler], None]) -> None:
+    listing = {"error": "unreachable", "message": "the cloud provider (groq) is not reachable"}
+    check = _cloud_check(mock_http, httpx.Response(200, json=_cloud_status(modelList=listing)))
+    assert check.status is doctor.Status.WARN and "not reachable" in check.detail
+
+
+def test_cloud_old_proxy_without_the_endpoint(mock_http: Callable[[Handler], None]) -> None:
+    check = _cloud_check(mock_http, httpx.Response(404, json={"error": {}}))
+    assert check.status is doctor.Status.WARN and "restart" in check.fix
+
+
+def test_cloud_status_sends_the_local_token(mock_http: Callable[[Handler], None]) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=_cloud_status())
+
+    mock_http(handler)
+    doctor.check_cloud(
+        GlobalConfig.model_validate({"proxy": {"localToken": "local-FAKE-token-001"}})
+    )
+    assert seen[0].headers["X-Scopecraft-Token"] == "local-FAKE-token-001"

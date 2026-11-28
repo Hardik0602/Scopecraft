@@ -5,21 +5,40 @@ id comes from the URL (`/p/<projectId>/v1/...`); requests without it are served
 locally only. `project.json` is read again on every request, so a settings
 change takes effect on the next request without a proxy restart.
 
-M4 has no cloud route: every request goes to the local model. The request
-context still records whether cloud *would* be allowed and, if not, why, as a
-short code that is safe to log and to return in a response header. M6 adds the
-routing rules on top of this.
+The request context records whether cloud is allowed and, if not, why, as a
+short code that is safe to log and to return in a response header.
+`decide_route` then applies the routing rules (guide 7.4) to the request body:
+
+* `user_request`: the latest user message starts with the `/cloud` marker;
+* `context_overflow`: the estimated prompt is larger than `local.maxContextTokens`;
+* `complex_architecture`: the latest user message matches one of
+  `cloud.complexArchitecturePatterns` (case-insensitive regexes);
+* `local_error`: decided later, after the local call fails before any output;
+  the decision only says whether that fallback is possible.
+
+Content triggers read the latest user message only, never the system prompt,
+tool output or earlier history (Q3). The marker is removed from every user
+message before the body goes anywhere.
+
+When the cloud is chosen but blocked, an explicit or unavoidable trigger
+(`user_request`, `context_overflow`) refuses the request with a clear error; a
+keyword match (`complex_architecture`) stays local, and `local_error` returns
+the local error. The block code is always reported, so nothing falls back
+silently.
 """
 
 from __future__ import annotations
 
+import copy
+import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from scopecraft.config.loader import ProjectContext
-from scopecraft.config.models import GlobalConfig
+from scopecraft.config.loader import ProjectContext, cloud_models
+from scopecraft.config.models import GlobalConfig, Trigger
 from scopecraft.config.registry import resolve_project
+from scopecraft.proxy.upstream import estimate_prompt_tokens
 
 Route = Literal["local", "cloud"]
 
@@ -58,7 +77,8 @@ def cloud_block_code(global_config: GlobalConfig, project: ProjectContext) -> st
     """Return "" if cloud use is allowed for this project, else the reason code.
 
     Cloud needs all three: the project was identified, `cloud.enabled` is true,
-    and the project's `allowCloud` is true (guide §6 merge rules). When several
+    and the project's `allowCloud` is true (guide §6 merge rules), and one of the
+    configured cloud models is in the project's `allowedCloudModels`. When several
     fail, the project problem is reported first, because it is the one the user
     most likely needs to fix.
     """
@@ -68,6 +88,8 @@ def cloud_block_code(global_config: GlobalConfig, project: ProjectContext) -> st
         return "cloud_disabled"
     if not project.allow_cloud:
         return "allow_cloud_false"
+    if not cloud_models(global_config, project):
+        return "no_allowed_model"
     return ""
 
 
@@ -84,5 +106,202 @@ def identify_request(
     """
     project = resolve_project(project_id, registry=registry)
     code = cloud_block_code(global_config, project)
-    # M4: the local model serves every request, whatever the cloud decision.
+    # The route is decided per request body by `decide_route`.
     return RequestContext(project=project, cloud_allowed=not code, cloud_block_code=code)
+
+
+# --- routing rules (guide 7.4) -------------------------------------------------------
+
+#: A latest user message starting with this word asks for the cloud (`user_request`).
+CLOUD_MARKER = "/cloud"
+_MARKER_RE = re.compile(r"^(\s*)" + re.escape(CLOUD_MARKER) + r"(?:\s+|$)")
+
+#: Triggers that refuse the request when the cloud is chosen but blocked.
+REFUSING_TRIGGERS: frozenset[Trigger] = frozenset({"user_request", "context_overflow"})
+
+
+@dataclass(frozen=True)
+class RouteDecision:
+    """Where one chat request goes first, and why.
+
+    `body` is the request with the `/cloud` marker removed (a copy when it
+    changed; the caller's dict is never modified). When `refuse` is true the
+    request must be answered with an error and sent nowhere; `message` says why.
+    """
+
+    route: Route
+    trigger: Trigger | None
+    body: dict[str, Any]
+    block_code: str
+    refuse: bool
+    # True when a local failure before any output may be retried in the cloud.
+    cloud_on_local_error: bool
+    est_prompt_tokens: int
+    message: str = ""
+
+
+def latest_user_index(messages: object) -> int | None:
+    """Index of the last message with role `user`, or None."""
+    if not isinstance(messages, list):
+        return None
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if isinstance(message, dict) and message.get("role") == "user":
+            return index
+    return None
+
+
+def message_text(message: object) -> str:
+    """The text of a message: its string content, or its `text` parts joined by newlines."""
+    if not isinstance(message, dict):
+        return ""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        texts = [
+            part["text"]
+            for part in content
+            if isinstance(part, dict)
+            and part.get("type") == "text"
+            and isinstance(part.get("text"), str)
+        ]
+        return "\n".join(texts)
+    return ""
+
+
+def _has_marker(message: object) -> bool:
+    if not isinstance(message, dict):
+        return False
+    content = message.get("content")
+    if isinstance(content, str):
+        return _MARKER_RE.match(content) is not None
+    if isinstance(content, list):
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "text":
+                text = part.get("text")
+                # Only the first text part can carry the marker.
+                return isinstance(text, str) and _MARKER_RE.match(text) is not None
+    return False
+
+
+def _strip_marker_text(text: str) -> str:
+    return _MARKER_RE.sub(r"\1", text, count=1)
+
+
+def _strip_marker(message: dict[str, Any]) -> dict[str, Any]:
+    content = message.get("content")
+    if isinstance(content, str):
+        return {**message, "content": _strip_marker_text(content)}
+    parts = copy.deepcopy(content) if isinstance(content, list) else content
+    if isinstance(parts, list):
+        for part in parts:
+            if isinstance(part, dict) and part.get("type") == "text":
+                if isinstance(part.get("text"), str):
+                    part["text"] = _strip_marker_text(part["text"])
+                break
+    return {**message, "content": parts}
+
+
+def strip_cloud_markers(body: dict[str, Any]) -> dict[str, Any]:
+    """Return `body` with the leading `/cloud` marker removed from every user message.
+
+    Earlier user messages keep their marker in the agent's history, so it is
+    removed everywhere, not only from the latest one. Returns `body` itself
+    when nothing changes.
+    """
+    messages = body.get("messages")
+    if not isinstance(messages, list):
+        return body
+    changed = False
+    out: list[Any] = []
+    for message in messages:
+        if isinstance(message, dict) and message.get("role") == "user" and _has_marker(message):
+            out.append(_strip_marker(message))
+            changed = True
+        else:
+            out.append(message)
+    return {**body, "messages": out} if changed else body
+
+
+def matches_architecture(text: str, patterns: list[str]) -> bool:
+    """True if any pattern (a case-insensitive regex) is found in `text`."""
+    return any(re.search(pattern, text, re.IGNORECASE) for pattern in patterns)
+
+
+def _refusal(trigger: Trigger, code: str, est: int, max_context: int) -> str:
+    why = f"the cloud is blocked for this request (reason: {code})"
+    if trigger == "user_request":
+        return f"scopecraft proxy: the message asks for the cloud with {CLOUD_MARKER}, but {why}."
+    return (
+        f"scopecraft proxy: the request is about {est} tokens, more than "
+        f"local.maxContextTokens ({max_context}), and {why}. Start a new session or "
+        "compact this one."
+    )
+
+
+def decide_route(
+    global_config: GlobalConfig,
+    ctx: RequestContext,
+    body: dict[str, Any],
+    *,
+    key_present: bool = True,
+) -> RouteDecision:
+    """Apply the routing rules to one chat request. Never raises.
+
+    `key_present` is False when the cloud key variable is not set; the cloud is
+    then blocked with `cloud_no_key`, like any other block.
+    """
+    cloud = global_config.cloud
+    enabled = set(cloud.triggers)
+    block = ctx.cloud_block_code if not ctx.cloud_allowed else ""
+    if not block and not key_present:
+        block = "cloud_no_key"
+
+    messages = body.get("messages")
+    index = latest_user_index(messages)
+    latest = messages[index] if isinstance(messages, list) and index is not None else None
+    asked = _has_marker(latest)
+
+    clean = strip_cloud_markers(body)
+    est = estimate_prompt_tokens(clean)
+    max_context = global_config.local.max_context_tokens
+
+    trigger: Trigger | None = None
+    if asked and "user_request" in enabled:
+        trigger = "user_request"
+    elif est > max_context and "context_overflow" in enabled:
+        trigger = "context_overflow"
+    elif "complex_architecture" in enabled and matches_architecture(
+        message_text(latest), cloud.complex_architecture_patterns
+    ):
+        trigger = "complex_architecture"
+
+    on_local_error = "local_error" in enabled and not block
+
+    def decision(route: Route, *, refuse: bool = False, message: str = "") -> RouteDecision:
+        return RouteDecision(
+            route=route,
+            trigger=trigger,
+            body=clean,
+            block_code=block,
+            refuse=refuse,
+            cloud_on_local_error=on_local_error and route == "local" and not refuse,
+            est_prompt_tokens=est,
+            message=message,
+        )
+
+    if asked and trigger is None:
+        # The user asked for the cloud, but the trigger is turned off: say so.
+        trigger = "user_request"
+        block = block or "trigger_disabled"
+        return decision(
+            "local", refuse=True, message=_refusal("user_request", block, est, max_context)
+        )
+    if trigger is None:
+        return decision("local")
+    if not block:
+        return decision("cloud")
+    if trigger in REFUSING_TRIGGERS:
+        return decision("local", refuse=True, message=_refusal(trigger, block, est, max_context))
+    return decision("local")

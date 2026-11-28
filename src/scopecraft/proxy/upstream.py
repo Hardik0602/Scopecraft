@@ -42,7 +42,21 @@ OUTPUT_LIMIT_FIELDS = ("max_completion_tokens", "max_tokens")
 #: Longest piece of an upstream error message passed back to the agent.
 _ERROR_EXCERPT_CHARS = 300
 
-ErrorKind = Literal["unreachable", "timeout", "upstream_status", "upstream_body", "stream_broken"]
+ErrorKind = Literal[
+    "unreachable",
+    "timeout",
+    "upstream_status",
+    "upstream_body",
+    "stream_broken",
+    # cloud only (proxy/cloud_client.py)
+    "cloud_no_key",
+    "cloud_no_model",
+    "cloud_key_rejected",
+    "cloud_client_blocked",
+    "cloud_rate_limited",
+    "cloud_empty",
+    "cloud_too_large",
+]
 
 
 class UpstreamError(Exception):
@@ -65,6 +79,8 @@ class UpstreamError(Exception):
         self.message = message
         self.status = status
         self.upstream_status = upstream_status
+        # Cloud sends made before this error (model position and status only; for the log).
+        self.attempts: list[Any] = []
 
 
 @dataclass(frozen=True)
@@ -121,7 +137,7 @@ def prepare_local_request(body: dict[str, Any], local: LocalConfig) -> PreparedR
     return PreparedRequest(body=out, est_prompt_tokens=est, max_tokens=effective, clamped=clamped)
 
 
-def _error_excerpt(response: httpx.Response) -> str:
+def error_excerpt(response: httpx.Response) -> str:
     """The upstream server's own error message, shortened; '' if there is none."""
     try:
         payload = response.json()
@@ -177,7 +193,7 @@ class LocalClient:
         )
 
     def _status_error(self, response: httpx.Response) -> UpstreamError:
-        excerpt = _error_excerpt(response)
+        excerpt = error_excerpt(response)
         detail = f": {excerpt}" if excerpt else ""
         # A 400 is about the request itself (e.g. the prompt is too long), so the
         # agent gets a 400 too; anything else is the server's problem.

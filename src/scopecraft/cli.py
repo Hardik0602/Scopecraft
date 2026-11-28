@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
@@ -13,6 +15,10 @@ from scopecraft.config.models import GlobalConfig, split_listen
 from scopecraft.doctor import Status, check_local_server, run_doctor
 from scopecraft.mcp.server import run_stdio
 from scopecraft.proxy.app import TOKEN_HEADER, ProxyStartError, bind_socket, create_app, serve
+from scopecraft.proxy.approval_terminal import TerminalApprover
+from scopecraft.proxy.approval_web import WebApprover
+from scopecraft.proxy.cloud_client import read_key
+from scopecraft.proxy.cloud_route import CloudRuntime
 from scopecraft.redaction.engine import RedactionBlocked, preview_text
 from scopecraft.util import logging as sclog
 from scopecraft.vault.index import IndexSummary, SearchIndexError, rebuild_index
@@ -336,6 +342,33 @@ def _url_host(host: str) -> str:
     return f"[{host}]" if ":" in host else host
 
 
+def _cloud_summary(config: GlobalConfig) -> str:
+    """One line on what the cloud route will do (never the key, only its variable's name)."""
+    cloud = config.cloud
+    if not cloud.enabled:
+        return "disabled (cloud.enabled: false); every request is served by the local model"
+    key = "set" if read_key(cloud) else "NOT set: cloud requests will be refused"
+    approval = (
+        f"approval in the {'terminal' if cloud.approval_mode == 'terminal' else 'browser'} "
+        f"({cloud.approval_timeout_seconds} s, no answer = deny)"
+        if cloud.require_approval
+        else "approval OFF (cloud.requireApproval: false)"
+    )
+    return f"{cloud.provider} {', '.join(cloud.models)}; {cloud.api_key_env} {key}; {approval}"
+
+
+def _approval_front_end(config: GlobalConfig, base: str) -> Callable[[CloudRuntime], None]:
+    """Register the terminal or web approval front end when the proxy starts."""
+
+    def start(runtime: CloudRuntime) -> None:
+        if config.cloud.approval_mode == "terminal":
+            TerminalApprover(runtime.approvals).start(asyncio.get_running_loop())
+        else:
+            WebApprover(runtime.approvals, base_url=base).start()
+
+    return start
+
+
 @proxy_app.command("start")
 def proxy_start(
     allow_non_loopback: Annotated[
@@ -372,7 +405,7 @@ def proxy_start(
     typer.echo(f"scopecraft proxy {__version__} listening on {base}")
     typer.echo(f"  project URL for OpenCode: {base}/p/<projectId>/v1")
     typer.echo(f"  local model: {config.local.model} at {config.local.endpoint}")
-    typer.echo("  cloud: not built yet (M6); every request is served by the local model")
+    typer.echo(f"  cloud: {_cloud_summary(config)}")
     if config.proxy.local_token:
         typer.echo(f"  callers must send the {TOKEN_HEADER} header (proxy.localToken)")
     if allow_non_loopback and host not in ("127.0.0.1", "::1"):
@@ -382,7 +415,7 @@ def proxy_start(
     sclog.configure()
     sclog.log_event("proxy_start", port=port)
     try:
-        serve(create_app(config), sock)
+        serve(create_app(config, front_ends=_approval_front_end(config, base)), sock)
     finally:
         sock.close()
         sclog.log_event("proxy_stop")

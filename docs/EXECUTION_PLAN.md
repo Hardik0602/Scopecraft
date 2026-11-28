@@ -165,7 +165,8 @@ The skills replace these prompts. Use the prompts only if a skill does not load.
 - **Leave out parts of the official docs:** set `docs.exclude`, then `scopecraft vault sync`.
 - **Check what the cloud would see:** `scopecraft redact-preview <file>` in the project folder (after editing the redaction profile, too).
 - **Monthly:** `scopecraft vault sync`; `scopecraft doctor` warns when the vault is old.
-- **Cloud model changes:** edit `cloud.model` and `fallbackModels` in the config after a direct test call works.
+- **Cloud model changes:** edit `cloud.model` and `fallbackModels` in the config after a direct test call works; then, with the proxy running, `scopecraft doctor` checks that the provider lists them.
+- **Ask for the cloud:** start a message with `/cloud`; approve the exact redacted payload in the proxy's terminal (`y`) or on `http://127.0.0.1:8787/approve` in web mode. No answer within `cloud.approvalTimeoutSeconds` is a denial.
 
 ## 8. Known open items
 
@@ -173,6 +174,6 @@ The skills replace these prompts. Use the prompts only if a skill does not load.
 - ~~Final project name.~~ Scopecraft (D7).
 - ~~Whether `nemotron-3-super-120b-a12b` is good enough, and why the other NVIDIA models fail.~~ They were retired (HTTP 410); Groq `openai/gpt-oss-120b` tested best (M0, A10, D5).
 - ~~NVIDIA's terms and prompt data handling for the free endpoints.~~ Not acceptable for client work (A11); provider switched to Groq (D5).
-- How the proxy handles Groq's free-plan token limits for large requests (Q8, M6).
+- ~~How the proxy handles Groq's free-plan token limits for large requests (Q8, M6).~~ Measured and built in M6 (D14).
 - Whether OpenCode tolerates the approval pause, and whether it can be fully routed through the proxy.
 - ~~Whether OpenCode's base prompt fits the local context (A13), and how the proxy identifies each project (A14).~~ Answered in M0: fits only when trimmed, context raised to 16384 (D3); project id in the provider URL works (A14).

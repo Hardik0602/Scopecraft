@@ -134,3 +134,29 @@ def test_warns_when_profile_inside_git_tree(tmp_path: Path) -> None:
 def test_no_warning_outside_git(tmp_path: Path) -> None:
     eff = effective_config(_global(), load_project(_project(tmp_path / "p")))
     assert eff.warnings == []
+
+
+def test_allowed_cloud_models_empty_means_all_configured(tmp_path: Path) -> None:
+    cfg = _global(cloud={"fallbackModels": ["openai/gpt-oss-20b"]})
+    eff = effective_config(cfg, load_project(_project(tmp_path)))
+    assert eff.cloud_models == ("openai/gpt-oss-120b", "openai/gpt-oss-20b")
+    assert eff.cloud_allowed is True
+
+
+def test_allowed_cloud_models_narrow_and_keep_config_order(tmp_path: Path) -> None:
+    cfg = _global(cloud={"fallbackModels": ["openai/gpt-oss-20b", "qwen/qwen3.8-27b"]})
+    project = _project(tmp_path, allowedCloudModels=["qwen/qwen3.8-27b", "openai/gpt-oss-120b"])
+    eff = effective_config(cfg, load_project(project))
+    assert eff.cloud_models == ("openai/gpt-oss-120b", "qwen/qwen3.8-27b")
+
+
+def test_no_allowed_cloud_model_blocks_cloud(tmp_path: Path) -> None:
+    project = _project(tmp_path, allowedCloudModels=["acme/not-configured"])
+    eff = effective_config(_global(), load_project(project))
+    assert eff.cloud_models == ()
+    assert eff.cloud_allowed is False
+    assert "allowedCloudModels" in eff.cloud_block_reason
+
+
+def test_unidentified_project_has_no_cloud_models(tmp_path: Path) -> None:
+    assert effective_config(_global(), load_project(tmp_path / "none")).cloud_models == ()

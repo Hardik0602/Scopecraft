@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -41,6 +42,9 @@ from scopecraft.vault.manifest import Manifest, ManifestError, load_manifest
 
 #: Seconds to wait for the local model server to answer `GET /models`.
 LOCAL_PROBE_TIMEOUT_SECONDS = 3.0
+
+#: Seconds to wait for `GET /cloud/status`; the proxy asks the cloud provider meanwhile.
+CLOUD_STATUS_TIMEOUT = 20.0
 
 #: Oldest Python the package supports.
 MIN_PYTHON = (3, 11)
@@ -85,6 +89,7 @@ def run_doctor(
         skipped = (
             "local model server",
             "proxy",
+            "cloud",
             "cloud key",
             "vault",
             "search index",
@@ -95,6 +100,7 @@ def run_doctor(
     else:
         checks.append(check_local_server(config, http_client))
         checks.append(check_proxy(config, http_client))
+        checks.append(check_cloud(config, http_client))
         checks.append(check_cloud_key(config))
         checks.append(check_vault(config))
         checks.append(check_index(config))
@@ -298,6 +304,122 @@ def check_proxy(config: GlobalConfig, http_client: httpx.Client | None = None) -
             "restart it: Ctrl-C in its terminal, then `scopecraft proxy start`",
         )
     return Check(name, Status.OK, f"running at {base} (version {running})")
+
+
+def _proxy_base(config: GlobalConfig) -> str:
+    host, port = split_listen(config.proxy.listen)
+    return f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
+
+
+def check_cloud(config: GlobalConfig, http_client: httpx.Client | None = None) -> Check:
+    """Ask the running proxy about the cloud (`GET /cloud/status`).
+
+    Only the proxy may talk to the cloud provider (guide §2 rule 3), so doctor
+    does not call it: the proxy lists the provider's models (`GET /models`, no
+    prompt content) and reports whether its own terminal has the key, which is
+    what matters, since the key lives only there. Each configured model
+    (`cloud.model`, then `cloud.fallbackModels`) must be listed.
+    """
+    name = "cloud"
+    cloud = config.cloud
+    if not cloud.enabled:
+        return Check(name, Status.SKIP, "cloud.enabled is false")
+    base = _proxy_base(config)
+    headers = {"X-Scopecraft-Token": config.proxy.local_token} if config.proxy.local_token else {}
+    client = http_client or new_http_client()
+    try:
+        response = client.get(f"{base}/cloud/status", headers=headers, timeout=CLOUD_STATUS_TIMEOUT)
+    except httpx.HTTPError:
+        return Check(
+            name,
+            Status.SKIP,
+            "the proxy is not running, so the cloud models were not checked",
+            "start `scopecraft proxy start` (with the key in its terminal), then run doctor again",
+        )
+    finally:
+        if http_client is None:
+            client.close()
+    try:
+        raw = response.json()
+    except ValueError:
+        raw = None
+    data: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    if response.status_code != 200 or not data:
+        return Check(
+            name,
+            Status.WARN,
+            f"the proxy did not report its cloud status (HTTP {response.status_code})",
+            "restart the proxy with this version: Ctrl-C, then `scopecraft proxy start`",
+        )
+    raw_usage = data.get("usage")
+    usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
+    today = (
+        f"last 24 h {usage.get('tokensLastDay', '?')} of {usage.get('maxTokensPerDay', '?')} "
+        f"tokens, {usage.get('requestsLastDay', '?')} requests"
+    )
+    if not data.get("keyPresent"):
+        return Check(
+            name,
+            Status.WARN,
+            f"the running proxy has no ${cloud.api_key_env}, so every cloud request is refused",
+            f"stop the proxy, export {cloud.api_key_env} in its terminal only (from the Keychain), "
+            "and start it again",
+        )
+    listing = data.get("modelList")
+    if not isinstance(listing, dict):
+        return Check(name, Status.WARN, "the proxy did not check the cloud models")
+    if "error" in listing:
+        return Check(
+            name,
+            Status.WARN,
+            f"the proxy could not reach {cloud.provider}: "
+            f"{listing.get('message', listing['error'])}",
+            "check the network and cloud.baseUrl",
+        )
+    status = listing.get("status")
+    if listing.get("clientBlocked"):
+        return Check(
+            name,
+            Status.FAIL,
+            f"{cloud.provider}'s firewall (Cloudflare) blocked the proxy (HTTP 403, error code "
+            "1010); this is not a key or model problem",
+            "report it: the proxy's User-Agent may need to change",
+        )
+    if status == 401:
+        return Check(
+            name,
+            Status.FAIL,
+            f"{cloud.provider} rejected the key in ${cloud.api_key_env} (HTTP 401)",
+            "create a new key at the provider's console and put it in the Keychain",
+        )
+    if status != 200:
+        return Check(
+            name,
+            Status.WARN,
+            f"{cloud.provider} answered the model list with HTTP {status}",
+            "try again later; check cloud.baseUrl",
+        )
+    raw_listed = listing.get("listed")
+    listed: dict[str, Any] = raw_listed if isinstance(raw_listed, dict) else {}
+    missing = [model for model in cloud.models if not listed.get(model)]
+    if missing:
+        return Check(
+            name,
+            Status.FAIL,
+            f"{cloud.provider} does not list {', '.join(missing)}; requests to "
+            f"{'it' if len(missing) == 1 else 'them'} would fail (404/410)",
+            "check the current model IDs at the provider and fix cloud.model / "
+            "cloud.fallbackModels (add a model only after a direct test call works)",
+        )
+    approval = (
+        f"approval {data.get('approvalMode')}" if data.get("requireApproval") else "approval OFF"
+    )
+    return Check(
+        name,
+        Status.OK,
+        f"{cloud.provider} lists {', '.join(cloud.models)}; key set in the proxy; {approval}; "
+        f"{today}",
+    )
 
 
 def check_cloud_key(config: GlobalConfig) -> Check:

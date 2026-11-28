@@ -51,6 +51,7 @@ REASON_BAD_PAYLOAD = "redaction_bad_payload"
 REASON_UNSUPPORTED_CONTENT = "redaction_unsupported_content"
 REASON_TOOL_NAME = "redaction_tool_name"
 REASON_INTERNAL = "redaction_internal_error"
+REASON_MAP_NOT_IGNORED = "redaction_map_not_ignored"
 REASONS = frozenset(
     {
         REASON_NO_PROJECT,
@@ -62,6 +63,7 @@ REASONS = frozenset(
         REASON_UNSUPPORTED_CONTENT,
         REASON_TOOL_NAME,
         REASON_INTERNAL,
+        REASON_MAP_NOT_IGNORED,
     }
 )
 
@@ -806,12 +808,15 @@ def profile_for(effective: EffectiveConfig) -> RedactionProfile | None:
         raise RedactionBlocked(REASON_PROFILE, str(exc)) from None
 
 
-def redact_for_cloud(body: Any, effective: EffectiveConfig) -> RedactionResult:
+def redact_for_cloud(
+    body: Any, effective: EffectiveConfig, *, lock_timeout: float | None = None
+) -> RedactionResult:
     """Redact a chat request for the cloud. Fails closed: any error raises RedactionBlocked.
 
     The project must be identified (its map lives in the project). Confidential
     projects need a valid profile; a non-confidential project with no profile file
     still gets secrets, hosts, emails and the other built-in rules redacted.
+    `lock_timeout` bounds the wait for the project's map lock.
     """
     try:
         if not effective.project.identified or effective.redaction_map is None:
@@ -821,7 +826,7 @@ def redact_for_cloud(body: Any, effective: EffectiveConfig) -> RedactionResult:
         profile = profile_for(effective)
         # Everything that can fail runs inside the block, so the map is saved only
         # when the whole request was redacted.
-        with open_map(effective.redaction_map) as mapping:
+        with open_map(effective.redaction_map, timeout=lock_timeout) as mapping:
             payload = redact_payload(body, profile, mapping)
             sent = {
                 m.group(0) for m in PLACEHOLDER_RE.finditer(json.dumps(payload, ensure_ascii=False))

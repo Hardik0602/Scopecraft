@@ -25,10 +25,11 @@ import hmac
 import json
 import socket
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import uvicorn
@@ -38,8 +39,11 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from scopecraft import __version__
 from scopecraft.config.models import GlobalConfig, split_listen
+from scopecraft.proxy import approval_web
+from scopecraft.proxy.cloud_client import has_answer
+from scopecraft.proxy.cloud_route import CloudRuntime, cloud_status_payload, run_cloud
 from scopecraft.proxy.filters import StreamFilter, strip_reply
-from scopecraft.proxy.router import RequestContext, identify_request
+from scopecraft.proxy.router import RequestContext, RouteDecision, decide_route, identify_request
 from scopecraft.proxy.upstream import LocalClient, PreparedRequest, UpstreamError
 from scopecraft.proxy.upstream import prepare_local_request as prepare
 from scopecraft.util.logging import FieldValue, log_event
@@ -47,6 +51,7 @@ from scopecraft.util.logging import FieldValue, log_event
 TOKEN_HEADER = "X-Scopecraft-Token"  # noqa: S105 - a header name, not a secret
 ROUTE_HEADER = "X-Scopecraft-Route"
 CLOUD_HEADER = "X-Scopecraft-Cloud"
+TRIGGER_HEADER = "X-Scopecraft-Trigger"
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -117,17 +122,29 @@ def create_app(
     *,
     transport: httpx.AsyncBaseTransport | None = None,
     registry: Path | None = None,
+    cloud: CloudRuntime | None = None,
+    front_ends: Callable[[CloudRuntime], None] | None = None,
 ) -> FastAPI:
-    """Build the proxy app. `transport` and `registry` are for tests."""
+    """Build the proxy app.
+
+    `transport`, `registry` and `cloud` are for tests; by default the cloud
+    runtime is built from the config (the key from `cloud.apiKeyEnv`).
+    `front_ends` is called once at start-up, on the event loop, to register the
+    approval front end (`proxy start` passes the terminal or web one).
+    """
     local_client = LocalClient(config.local, transport=transport)
-    listen_host, _port = split_listen(config.proxy.listen)
+    runtime = cloud if cloud is not None else CloudRuntime.build(config)
+    listen_host, listen_port = split_listen(config.proxy.listen)
     allowed_hosts = _LOOPBACK_HOSTS | {listen_host.lower()}
     token = config.proxy.local_token.encode()
     strip_blocks = config.local.strip_leading_blocks
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        if front_ends is not None:
+            front_ends(runtime)
         yield
+        await runtime.aclose()
         await local_client.aclose()
 
     app = FastAPI(
@@ -138,6 +155,7 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
     )
+    app.state.cloud = runtime
 
     def guard(request: Request, endpoint: str, *, need_token: bool = True) -> Response | None:
         """Host and token checks; return an error reply, or None to continue."""
@@ -154,6 +172,25 @@ def create_app(
                 )
         return None
 
+    def cross_site(request: Request, endpoint: str) -> Response | None:
+        """Refuse a POST a web page could have sent (guide 7.3; M6 security review).
+
+        A page can send a `text/plain` POST to 127.0.0.1 without a CORS preflight,
+        and it passes the Host check. Agents send `application/json` and either no
+        `Origin` or a loopback one, so anything else is refused.
+        """
+        origin = request.headers.get("origin", "").strip()
+        if origin and _origin_host(origin) not in allowed_hosts:
+            log_event("rejected", reason="bad_origin", endpoint=endpoint, status=403)
+            return _error(403, "requests from web pages are not accepted (Origin)", "bad_origin")
+        content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+        if content_type != "application/json":
+            log_event("rejected", reason="bad_content_type", endpoint=endpoint, status=415)
+            return _error(
+                415, "the request body must be sent as application/json", "bad_content_type"
+            )
+        return None
+
     @app.exception_handler(StarletteHTTPException)
     async def not_found(request: Request, exc: StarletteHTTPException) -> Response:
         # Unknown paths and wrong methods get the same OpenAI-style error shape.
@@ -165,6 +202,30 @@ def create_app(
             else str(exc.detail),
             "not_found",
         )
+
+    if config.cloud.approval_mode == "web":
+        # The browser cannot send the token header; the page has its own checks.
+        approval_web.register_routes(
+            app,
+            runtime.approvals,
+            guard=lambda request, endpoint: guard(request, endpoint, need_token=False),
+            origins=approval_web.allowed_origins(listen_port, allowed_hosts),
+        )
+
+    @app.get("/cloud/status")
+    async def cloud_status(request: Request) -> Response:
+        """Cloud settings, key presence, model availability and usage, for `scopecraft doctor`.
+
+        Loopback only, with the token when one is set. It asks the provider for
+        its model list (`GET /models`), which carries no prompt content.
+        """
+        if (problem := guard(request, "cloud_status")) is not None:
+            return problem
+        origin = request.headers.get("origin", "").strip()
+        if origin and _origin_host(origin) not in allowed_hosts:
+            log_event("rejected", reason="bad_origin", endpoint="cloud_status", status=403)
+            return _error(403, "requests from web pages are not accepted (Origin)", "bad_origin")
+        return JSONResponse(await cloud_status_payload(config, runtime))
 
     @app.get("/health")
     async def health(request: Request) -> Response:
@@ -183,11 +244,13 @@ def create_app(
         start = time.monotonic()
         if (problem := guard(request, "chat")) is not None:
             return problem
+        if (problem := cross_site(request, "chat")) is not None:
+            return problem
         ctx = identify_request(config, project_id, registry=registry)
         headers = _route_headers(ctx)
         meta: dict[str, FieldValue] = {
             "project": project_id or None,
-            "route": ctx.route,
+            "route": "local",
             "cloud": ctx.cloud_status,
             "reason": ctx.cloud_block_code or None,
             "endpoint": "chat",
@@ -198,20 +261,78 @@ def create_app(
             log_event("request", **meta, status=400, error=None, latency_ms=_ms_since(start))
             return _error(400, problem_text, "bad_body", headers)
 
-        prepared = prepare(body, config.local)
+        decision = decide_route(config, ctx, body, key_present=runtime.client.key_present)
+        headers = _decision_headers(decision)
         meta.update(
-            stream=prepared.stream,
+            cloud="blocked" if decision.block_code else "allowed",
+            reason=decision.block_code or None,
+            trigger=decision.trigger,
             tools=bool(body.get("tools")),
+            stream=body.get("stream") is True,
+        )
+        if decision.refuse:
+            meta["route"] = "none"
+            log_event("request", **meta, status=403, latency_ms=_ms_since(start))
+            code = decision.block_code or "cloud_blocked"
+            return _error(403, decision.message, code, headers)
+        if decision.route == "cloud" and decision.trigger is not None:
+            return await run_cloud(
+                runtime,
+                config,
+                ctx,
+                decision.body,
+                trigger=decision.trigger,
+                headers=headers,
+                meta=meta,
+                start=start,
+            )
+
+        prepared = prepare(decision.body, config.local)
+        meta.update(
             est_prompt_tokens=prepared.est_prompt_tokens,
             max_tokens=prepared.max_tokens,
             clamped=prepared.clamped,
         )
+
+        async def to_cloud(exc: UpstreamError | None) -> Response:
+            """`local_error`: the local model failed before any output reached the agent."""
+            if exc is not None:
+                log_event(
+                    "upstream_error",
+                    **meta,
+                    status=exc.status,
+                    upstream_status=exc.upstream_status,
+                    error=exc.kind,
+                    latency_ms=_ms_since(start),
+                )
+            else:
+                log_event(
+                    "upstream_error", **meta, error="upstream_body", latency_ms=_ms_since(start)
+                )
+            cloud_headers = {**headers, TRIGGER_HEADER: "local_error"}
+            return await run_cloud(
+                runtime,
+                config,
+                ctx,
+                decision.body,
+                trigger="local_error",
+                headers=cloud_headers,
+                meta=meta,
+                start=start,
+            )
+
         if prepared.stream:
-            return await _stream(prepared, headers, meta, start)
+            return await _stream(
+                prepared, headers, meta, start, decision.cloud_on_local_error, to_cloud
+            )
         try:
             payload = await local_client.complete(prepared)
         except UpstreamError as exc:
+            if decision.cloud_on_local_error:
+                return await to_cloud(exc)
             return _upstream_failure(exc, headers, meta, start)
+        if decision.cloud_on_local_error and not has_answer(payload):
+            return await to_cloud(None)
         log_event("request", **meta, status=200, latency_ms=_ms_since(start), **_usage(payload))
         return JSONResponse(strip_reply(payload, strip_blocks), headers=headers)
 
@@ -220,18 +341,45 @@ def create_app(
         headers: dict[str, str],
         meta: dict[str, FieldValue],
         start: float,
+        fallback: bool,
+        to_cloud: Callable[[UpstreamError | None], Awaitable[Response]],
     ) -> Response:
         try:
             upstream = await local_client.open_stream(prepared)
         except UpstreamError as exc:
+            if fallback:
+                return await to_cloud(exc)
             return _upstream_failure(exc, headers, meta, start)
+
+        held: list[str] = []
+        lines = upstream.lines()
+        if fallback:
+            # Hold the reply until it has an answer, so an empty or broken local
+            # reply can still go to the cloud before the agent saw any byte.
+            answered = False
+            try:
+                async for line in lines:
+                    held.append(line)
+                    if _line_has_answer(line):
+                        answered = True
+                        break
+            except UpstreamError as exc:
+                await upstream.aclose()
+                return await to_cloud(exc)
+            if not answered:
+                await upstream.aclose()
+                return await to_cloud(None)
 
         async def relay() -> AsyncIterator[str]:
             usage: dict[str, FieldValue] = {}
             error: str | None = None
             stream_filter = StreamFilter(strip_blocks)
             try:
-                async for line in upstream.lines():
+                for line in held:
+                    usage = _stream_usage(line) or usage
+                    for out in stream_filter.process(line):
+                        yield out
+                async for line in lines:
                     usage = _stream_usage(line) or usage
                     for out in stream_filter.process(line):
                         yield out
@@ -295,6 +443,34 @@ def create_app(
 
 def _route_headers(ctx: RequestContext) -> dict[str, str]:
     return {ROUTE_HEADER: ctx.route, CLOUD_HEADER: ctx.cloud_header()}
+
+
+def _decision_headers(decision: RouteDecision) -> dict[str, str]:
+    route = "none" if decision.refuse else decision.route
+    cloud = f"blocked; reason={decision.block_code}" if decision.block_code else "allowed"
+    headers = {ROUTE_HEADER: route, CLOUD_HEADER: cloud}
+    if decision.trigger is not None:
+        headers[TRIGGER_HEADER] = decision.trigger
+    return headers
+
+
+def _origin_host(origin: str) -> str:
+    """The host name of an `Origin` header value ('' when it has none, e.g. 'null')."""
+    return (urlsplit(origin).hostname or "").lower()
+
+
+def _line_has_answer(line: str) -> bool:
+    """True if an SSE line carries answer text, a refusal or a tool call."""
+    if not line.startswith("data:"):
+        return False
+    data = line[5:].strip()
+    if data == "[DONE]":
+        return False
+    try:
+        event = json.loads(data)
+    except ValueError:
+        return True  # not ours to judge; relay it as the M4 proxy did
+    return isinstance(event, dict) and has_answer(event)
 
 
 # --- running the server ----------------------------------------------------------------

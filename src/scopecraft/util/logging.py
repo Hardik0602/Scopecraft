@@ -39,8 +39,22 @@ _PROJECT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 #: Allowed values for each code field. Extend these when a new code is needed.
 VOCABULARY: Mapping[str, frozenset[str]] = {
     "event": frozenset(
-        {"request", "proxy_start", "proxy_stop", "upstream_error", "rejected", "stream_error"}
+        {
+            "request",
+            "proxy_start",
+            "proxy_stop",
+            "upstream_error",
+            "rejected",
+            "stream_error",
+            "cloud_call",
+        }
     ),
+    # which routing rule chose the cloud (or would have; guide 7.4)
+    "trigger": frozenset(
+        {"user_request", "local_error", "context_overflow", "complex_architecture"}
+    ),
+    # the user's answer for one cloud payload (proxy/approval.py)
+    "approval": frozenset({"approved", "denied", "timeout", "error", "skipped_by_config"}),
     "route": frozenset({"local", "cloud", "none"}),
     "cloud": frozenset({"allowed", "blocked"}),
     "reason": frozenset(
@@ -55,7 +69,33 @@ VOCABULARY: Mapping[str, frozenset[str]] = {
             "project_invalid",
             "project_id_mismatch",
             "allow_cloud_false",
+            "no_allowed_model",
+            "cloud_no_key",
+            "trigger_disabled",
+            # redaction blocks (redaction/engine.py REASONS)
+            "redaction_no_project",
+            "redaction_profile_error",
+            "redaction_map_error",
+            "redaction_placeholder_in_input",
+            "redaction_secret_survived",
+            "redaction_bad_payload",
+            "redaction_unsupported_content",
+            "redaction_tool_name",
+            "redaction_internal_error",
+            "redaction_map_not_ignored",
+            # a cloud reply that cannot be passed on (proxy/cloud.py)
+            "cloud_reply_unknown_placeholder",
+            # cloud limits (proxy/limits.py)
+            "too_large_minute",
+            "day_limit",
+            "limit_wait_timeout",
+            # approval outcomes that stop a cloud request
+            "approval_denied",
+            "approval_timeout",
+            "approval_error",
             # why a request was rejected before any routing
+            "bad_origin",
+            "bad_content_type",
             "bad_token",
             "bad_host",
             "bad_body",
@@ -63,9 +103,23 @@ VOCABULARY: Mapping[str, frozenset[str]] = {
         }
     ),
     "error": frozenset(
-        {"unreachable", "timeout", "upstream_status", "upstream_body", "stream_broken", "internal"}
+        {
+            "unreachable",
+            "timeout",
+            "upstream_status",
+            "upstream_body",
+            "stream_broken",
+            "internal",
+            "cloud_no_key",
+            "cloud_no_model",
+            "cloud_key_rejected",
+            "cloud_client_blocked",
+            "cloud_rate_limited",
+            "cloud_empty",
+            "cloud_too_large",
+        }
     ),
-    "endpoint": frozenset({"chat", "models", "health", "other"}),
+    "endpoint": frozenset({"chat", "models", "health", "approve", "cloud_status", "other"}),
 }
 
 _INT_FIELDS = frozenset(
@@ -78,9 +132,24 @@ _INT_FIELDS = frozenset(
         "est_prompt_tokens",
         "max_tokens",
         "port",
+        # cloud route: placeholders sent, per kind (numbers only), and what came back
+        "red_table",
+        "red_field",
+        "red_term",
+        "red_name",
+        "red_host",
+        "red_secret",
+        "red_email",
+        "red_ip",
+        "red_sysid",
+        "red_user",
+        "unknown_placeholders",
+        "attempts",
+        "model_index",
+        "est_tokens",
     }
 )
-_BOOL_FIELDS = frozenset({"stream", "tools", "clamped"})
+_BOOL_FIELDS = frozenset({"stream", "tools", "clamped", "joined"})
 _ID_FIELDS = frozenset({"project"})
 
 #: Every field name the logger accepts, in the order they are written.
@@ -90,6 +159,9 @@ FIELD_ORDER: tuple[str, ...] = (
     "route",
     "cloud",
     "reason",
+    "trigger",
+    "approval",
+    "joined",
     "endpoint",
     "stream",
     "tools",
@@ -102,6 +174,20 @@ FIELD_ORDER: tuple[str, ...] = (
     "clamped",
     "prompt_tokens",
     "completion_tokens",
+    "est_tokens",
+    "red_table",
+    "red_field",
+    "red_term",
+    "red_name",
+    "red_host",
+    "red_secret",
+    "red_email",
+    "red_ip",
+    "red_sysid",
+    "red_user",
+    "unknown_placeholders",
+    "attempts",
+    "model_index",
     "port",
 )
 FIELDS = frozenset(FIELD_ORDER)

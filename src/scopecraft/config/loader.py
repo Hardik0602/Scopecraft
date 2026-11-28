@@ -312,6 +312,8 @@ class EffectiveConfig:
     mindmap_path: Path | None
     cloud_allowed: bool
     cloud_block_reason: str
+    # Cloud models this project may use, in the order the proxy tries them.
+    cloud_models: tuple[str, ...] = ()
     warnings: list[str] = field(default_factory=list)
 
     @property
@@ -374,18 +376,40 @@ def effective_config(global_config: GlobalConfig, project: ProjectContext) -> Ef
         mindmap_path=mindmap_path,
         cloud_allowed=cloud_allowed,
         cloud_block_reason=reason,
+        cloud_models=cloud_models(global_config, project),
         warnings=warnings,
     )
 
 
+def cloud_models(global_config: GlobalConfig, project: ProjectContext) -> tuple[str, ...]:
+    """The cloud models this project may use, in the order the proxy tries them.
+
+    An empty `allowedCloudModels` allows `cloud.model` and `cloud.fallbackModels`;
+    a non-empty list narrows them (its own order is ignored, the config's order
+    is kept). An unidentified project may use none.
+    """
+    if not project.identified or project.config is None:
+        return ()
+    configured = global_config.cloud.models
+    allowed = project.config.allowed_cloud_models
+    if not allowed:
+        return configured
+    return tuple(name for name in configured if name in allowed)
+
+
 def _cloud_decision(global_config: GlobalConfig, project: ProjectContext) -> tuple[bool, str]:
-    """Cloud is allowed only if cloud.enabled AND allowCloud AND the project is identified."""
+    """Cloud is allowed only if cloud.enabled AND allowCloud AND the project is identified,
+    and at least one configured cloud model is in the project's `allowedCloudModels`."""
     if not global_config.cloud.enabled:
         return False, "cloud.enabled is false"
     if not project.identified:
         return False, f"project not identified: {project.reason}"
     if not project.allow_cloud:
         return False, "project.json has allowCloud: false"
+    if not cloud_models(global_config, project):
+        return False, (
+            "none of cloud.model / cloud.fallbackModels is in project.json allowedCloudModels"
+        )
     return True, ""
 
 

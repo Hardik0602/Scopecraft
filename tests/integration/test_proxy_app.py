@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from scopecraft.config import registry as reg
 from scopecraft.config.models import GlobalConfig
 from scopecraft.proxy.app import CLOUD_HEADER, ROUTE_HEADER, TOKEN_HEADER, create_app
+from scopecraft.proxy.cloud_route import CloudRuntime
 from scopecraft.util import logging as sclog
 
 PID = "acme-widget-1a2b"
@@ -25,6 +26,7 @@ BASE = "http://127.0.0.1:8787"
 # Synthetic content that must never reach the proxy log.
 SECRET_PROMPT = "Fix x_acme_widget_order.u_acme_priority for Project Bluebird"
 FAKE_TOKEN = "local-FAKE-token-001"
+FAKE_CLOUD_KEY = "gsk_FAKE0000000000000000000000000000000000000000000000000"
 
 TOOLS = [
     {
@@ -131,6 +133,10 @@ def lmstudio() -> FakeLMStudio:
 MakeClient = Callable[..., TestClient]
 
 
+def _no_cloud_call(request: httpx.Request) -> httpx.Response:
+    raise AssertionError(f"unexpected cloud call to {request.url}")
+
+
 @pytest.fixture
 def make_client(
     registry: Path, lmstudio: FakeLMStudio, log_stream: io.StringIO
@@ -138,8 +144,20 @@ def make_client(
     opened: list[TestClient] = []
 
     def build(config: dict[str, Any] | None = None, base_url: str = BASE) -> TestClient:
-        cfg = GlobalConfig.model_validate(config or {})
-        app = create_app(cfg, transport=httpx.MockTransport(lmstudio), registry=registry)
+        data = dict(config or {})
+        # M4 tests are about the local route: without `local_error` a local failure
+        # stays a local error (the fallback is tested in test_proxy_cloud_route.py).
+        data.setdefault(
+            "cloud", {"triggers": ["user_request", "context_overflow", "complex_architecture"]}
+        )
+        cfg = GlobalConfig.model_validate(data)
+        # A fake key keeps cloud "allowed" in the headers; any cloud call fails the test.
+        cloud = CloudRuntime.build(
+            cfg, key=FAKE_CLOUD_KEY, transport=httpx.MockTransport(_no_cloud_call)
+        )
+        app = create_app(
+            cfg, transport=httpx.MockTransport(lmstudio), registry=registry, cloud=cloud
+        )
         client = TestClient(app, base_url=base_url)
         client.__enter__()
         opened.append(client)

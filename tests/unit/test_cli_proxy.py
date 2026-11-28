@@ -183,3 +183,41 @@ def test_bind_socket_ipv6_loopback() -> None:
 def test_bind_socket_reports_an_unusable_address() -> None:
     with pytest.raises(ProxyStartError, match="cannot listen"):
         bind_socket("192.0.2.1", 0)  # TEST-NET-1: never a local address
+
+
+def test_start_prints_the_cloud_line_without_the_key(
+    config_file: Callable[[str], Path],
+    lmstudio: Callable[[bool], None],
+    served: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = "gsk_FAKE0000000000000000000000000000000000000000000000000"
+    config_file(f"proxy:\n  listen: 127.0.0.1:{_free_port()}\n")
+    unset = runner.invoke(app, ["proxy", "start"])
+    assert "cloud: groq openai/gpt-oss-120b; GROQ_API_KEY NOT set" in unset.output
+    assert "approval in the terminal (120 s, no answer = deny)" in unset.output
+    monkeypatch.setenv("GROQ_API_KEY", fake)
+    config_file(f"proxy:\n  listen: 127.0.0.1:{_free_port()}\n")
+    with_key = runner.invoke(app, ["proxy", "start"])
+    assert "GROQ_API_KEY set" in with_key.output and fake not in with_key.output
+    assert served[-1]["app"].state.cloud.client.key_present is True
+
+
+def test_start_with_cloud_disabled(
+    config_file: Callable[[str], Path],
+    lmstudio: Callable[[bool], None],
+    served: list[dict[str, Any]],
+) -> None:
+    config_file(f"proxy:\n  listen: 127.0.0.1:{_free_port()}\ncloud:\n  enabled: false\n")
+    result = runner.invoke(app, ["proxy", "start"])
+    assert "cloud: disabled (cloud.enabled: false)" in result.output
+
+
+def test_start_with_approval_off_says_so(
+    config_file: Callable[[str], Path],
+    lmstudio: Callable[[bool], None],
+    served: list[dict[str, Any]],
+) -> None:
+    config_file(f"proxy:\n  listen: 127.0.0.1:{_free_port()}\ncloud:\n  requireApproval: false\n")
+    result = runner.invoke(app, ["proxy", "start"])
+    assert "approval OFF (cloud.requireApproval: false)" in result.output
