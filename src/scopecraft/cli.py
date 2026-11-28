@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
@@ -342,6 +343,14 @@ def _url_host(host: str) -> str:
     return f"[{host}]" if ":" in host else host
 
 
+def _stdout_is_terminal() -> bool:
+    """True if stdout is a terminal (the web approval code is printed there)."""
+    try:
+        return sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
 def _cloud_summary(config: GlobalConfig) -> str:
     """One line on what the cloud route will do (never the key, only its variable's name)."""
     cloud = config.cloud
@@ -388,6 +397,24 @@ def proxy_start(
         raise typer.Exit(code=1) from None
     host, port = split_listen(config.proxy.listen)
     base = f"http://{_url_host(host)}:{port}"
+
+    cloud = config.cloud
+    if (
+        cloud.enabled
+        and cloud.require_approval
+        and cloud.approval_mode == "web"
+        and not _stdout_is_terminal()
+    ):
+        # The web page needs the approval code printed here; in a file, any program
+        # running as this user could read it and approve (security review M6).
+        typer.echo(
+            "error: cloud.approvalMode is web, but this command's output is redirected; the "
+            "approval code must appear only on a terminal. Run `scopecraft proxy start` in a "
+            "terminal without redirecting stdout (stderr, the log, may be redirected), or use "
+            "approvalMode: terminal",
+            err=True,
+        )
+        raise typer.Exit(code=1)
 
     local = check_local_server(config)
     if local.status is not Status.OK:

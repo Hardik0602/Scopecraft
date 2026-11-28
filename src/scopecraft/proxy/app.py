@@ -38,6 +38,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from scopecraft import __version__
+from scopecraft.config.loader import cloud_models
 from scopecraft.config.models import GlobalConfig, split_listen
 from scopecraft.proxy import approval_web
 from scopecraft.proxy.cloud_client import has_answer
@@ -255,9 +256,11 @@ def create_app(
         ctx = identify_request(config, project_id, registry=registry)
         headers = _route_headers(ctx)
 
-        def recheck() -> str:
-            """The project's cloud block code as it is now (read again after approval)."""
-            return identify_request(config, project_id, registry=registry).cloud_block_code
+        def recheck() -> tuple[str, tuple[str, ...]]:
+            """The project's cloud block code and allowed cloud models as they are now
+            (read again after approval, right before the send)."""
+            now = identify_request(config, project_id, registry=registry)
+            return now.cloud_block_code, cloud_models(config, now.project)
 
         meta: dict[str, FieldValue] = {
             "project": project_id or None,

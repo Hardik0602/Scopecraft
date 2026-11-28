@@ -185,6 +185,13 @@ async def cloud_status_payload(config: GlobalConfig, runtime: CloudRuntime) -> d
 
 # --- the route ---------------------------------------------------------------------
 
+#: Returns (cloud block code or "", the cloud models allowed now or None for unchanged).
+Recheck = Callable[[], tuple[str, tuple[str, ...] | None]]
+
+
+def _unchanged() -> tuple[str, tuple[str, ...] | None]:
+    return "", None
+
 
 def _code_field(code: str) -> dict[str, FieldValue]:
     """Log a failure code as `error` (upstream problems) or `reason` (blocks and refusals)."""
@@ -220,7 +227,7 @@ async def _work(
     stream: bool,
     log_base: dict[str, FieldValue],
     timeout_seconds: int,
-    recheck: Callable[[], str],
+    recheck: Recheck,
     broadcast: Broadcast,
 ) -> None:
     """The shared work: approval, the cloud call, restore. Publishes items; never raises."""
@@ -251,11 +258,16 @@ async def _work(
         return
 
     # The project's settings may have changed while the user was deciding (for example
-    # `allowCloud: false`), so check them again right before anything is sent.
+    # `allowCloud: false`, or a model removed from `allowedCloudModels`), so check them
+    # again right before anything is sent, and send only to models still allowed.
     try:
-        block = recheck()
+        block, allowed_now = recheck()
     except Exception:
-        block = "project_invalid"
+        block, allowed_now = "project_invalid", ()
+    if not block and allowed_now is not None:
+        models = tuple(name for name in models if name in allowed_now)
+        if not models:
+            block = "no_allowed_model"
     if block:
         await broadcast.publish(
             Fail(
@@ -342,12 +354,13 @@ async def run_cloud(
     headers: dict[str, str],
     meta: dict[str, FieldValue],
     start: float,
-    recheck: Callable[[], str] = lambda: "",
+    recheck: Recheck | None = None,
 ) -> Response:
     """Serve one chat request through the cloud route (see the module docstring).
 
-    `recheck` returns the cloud block code for the request's project as it is now
-    ("" when allowed); it runs again after approval, right before the send.
+    `recheck` returns the cloud block code for the request's project as it is now and
+    the cloud models it may use now (`None`: unchanged); it runs again after approval,
+    and only models allowed both before and after approval are tried.
     """
     stream = body.get("stream") is True
     meta = {**meta, "route": "cloud", "trigger": trigger, "stream": stream}
@@ -398,7 +411,17 @@ async def run_cloud(
     timeout = config.cloud.approval_timeout_seconds
 
     async def producer(broadcast: Broadcast) -> None:
-        await _work(runtime, prepared, info, models, stream, log_base, timeout, recheck, broadcast)
+        await _work(
+            runtime,
+            prepared,
+            info,
+            models,
+            stream,
+            log_base,
+            timeout,
+            recheck or _unchanged,
+            broadcast,
+        )
 
     broadcast, joined = runtime.inflight.start(prepared.digest, producer)
     meta["joined"] = joined

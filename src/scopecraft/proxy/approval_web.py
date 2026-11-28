@@ -332,14 +332,14 @@ class WebApprover:
 
     def on_new(self, pending: PendingApproval) -> None:
         url = self.url_for(pending)
-        try:
-            self._out.write(
-                f"cloud approval waiting for project {pending.info.project_id}: open {url} "
-                f"and type the code {pending.code} to approve\n"
-            )
-            self._out.flush()
-        except (OSError, ValueError):
-            pass
+        # If the code cannot be shown, nobody can approve: let the error reach
+        # ApprovalQueue.ask, which answers the agent at once ("could not ask for
+        # approval") instead of leaving the request to time out.
+        self._out.write(
+            f"cloud approval waiting for project {pending.info.project_id}: open {url} "
+            f"and type the code {pending.code} to approve\n"
+        )
+        self._out.flush()
         # A failed notification must not block the page: the URL was printed above.
         with contextlib.suppress(Exception):
             self._notify(f"Cloud request from {pending.info.project_id} waits for you: {url}")

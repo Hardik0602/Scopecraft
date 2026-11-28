@@ -429,3 +429,16 @@ def test_web_front_end_writes_to_stdout_by_default(capsys: pytest.CaptureFixture
         loop.close()
     out, err = capsys.readouterr()
     assert pending.code in out and pending.code not in err
+
+
+async def test_a_terminal_that_cannot_show_the_code_is_an_approval_error() -> None:
+    # Security re-review (M6): nobody could approve, so answer at once instead of a timeout.
+    class Broken(io.StringIO):
+        def write(self, _s: str) -> int:
+            raise OSError("terminal gone")
+
+    queue = ApprovalQueue(required=True, timeout_seconds=5)
+    notes: list[str] = []
+    WebApprover(queue, base_url=BASE, notify=notes.append, out=Broken()).start()
+    assert await queue.ask(_info()) == "error"
+    assert queue.pending() == []

@@ -879,3 +879,34 @@ async def test_requests_differing_only_in_a_secret_are_not_joined(
     assert len(proxy.cloud.requests) == 2
     assert "a" * 48 in _content(r1) and "b" * 48 not in _content(r1)
     assert "b" * 48 in _content(r2) and "a" * 48 not in _content(r2)
+
+
+async def test_model_removed_during_approval_is_not_tried(make: Callable[..., Proxy]) -> None:
+    # Security re-review (M6): only models allowed both before and after approval.
+    proxy = make(answer=None, cloud_handlers=[_status(503), _status(503), ok_cloud()])
+    async with proxy.client() as c:
+        task = asyncio.create_task(c.post(_url(), json=_chat(f"/cloud {CONFIDENTIAL}")))
+        while not proxy.approver.asked:
+            await asyncio.sleep(0.001)
+        assert proxy.approver.asked[0].info.models == (MAIN, FB1)
+        # The user narrows the project to the main model while the approval is open.
+        _write_project(proxy.root, PROJECT_ID, allowCloud=True, allowedCloudModels=[MAIN])
+        proxy.runtime.approvals.decide(proxy.approver.asked[0].id, True)
+        r = await task
+    assert [b["model"] for b in proxy.cloud.bodies()] == [MAIN, MAIN]  # no fallback
+    assert r.status_code == 502
+
+
+async def test_all_models_removed_during_approval_sends_nothing(
+    make: Callable[..., Proxy],
+) -> None:
+    proxy = make(answer=None)
+    async with proxy.client() as c:
+        task = asyncio.create_task(c.post(_url(), json=_chat(f"/cloud {CONFIDENTIAL}")))
+        while not proxy.approver.asked:
+            await asyncio.sleep(0.001)
+        _write_project(proxy.root, PROJECT_ID, allowCloud=True, allowedCloudModels=["acme/other"])
+        proxy.runtime.approvals.decide(proxy.approver.asked[0].id, True)
+        r = await task
+    assert r.status_code == 403 and r.json()["error"]["code"] == "no_allowed_model"
+    assert proxy.cloud.requests == []
