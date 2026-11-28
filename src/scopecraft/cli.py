@@ -311,6 +311,10 @@ def _print_init(result: InitResult) -> None:
         typer.echo(f"Warning: {warning}")
     for notice in result.notices:
         typer.echo(f"Note: {notice}")
+    typer.echo(
+        "Next: run `scopecraft doctor` in this folder (it also checks the OpenCode setup), "
+        "then open the folder in OpenChamber or OpenCode."
+    )
 
 
 _ACTION_TEXT = {

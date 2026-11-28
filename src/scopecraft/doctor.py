@@ -3,8 +3,8 @@
 Covers: Python version, global config, git, the local model server, the cloud
 key variable (name only), the redaction profile, the current project, the
 project registry (M1), vault freshness (M2), the search index (M3) and proxy
-status (M4). Later milestones add cloud model probes (M6) and the OpenCode
-provider check (M7/M8).
+status (M4), the cloud provider through the proxy (M6), and the project's OpenCode
+setup and redaction-map git-ignore check (M8).
 
 Doctor never reads the value of the cloud key variable; it only checks that a
 variable with that name exists in the environment.
@@ -12,6 +12,7 @@ variable with that name exists in the environment.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -25,9 +26,24 @@ from typing import Any
 import httpx
 
 from scopecraft import __version__
-from scopecraft.config.loader import ConfigError, effective_config, load_global, load_project
+from scopecraft.config.loader import (
+    ConfigError,
+    EffectiveConfig,
+    effective_config,
+    load_global,
+    load_project,
+)
 from scopecraft.config.models import GlobalConfig, split_listen
 from scopecraft.config.registry import RegistryError, load_registry, stale_entries
+from scopecraft.opencode_config import (
+    OPENCODE_FILE_NAME,
+    PROVIDER_ID,
+    inspect_opencode_config,
+    parse_model_list,
+    project_base_url,
+)
+from scopecraft.proxy.cloud import check_map_ignored
+from scopecraft.redaction.engine import RedactionBlocked
 from scopecraft.redaction.profile import EXAMPLE_PROFILE_NAME, ProfileError, load_profile
 from scopecraft.util import paths
 from scopecraft.util.timeutil import parse_iso_utc
@@ -45,6 +61,13 @@ LOCAL_PROBE_TIMEOUT_SECONDS = 3.0
 
 #: Seconds to wait for `GET /cloud/status`; the proxy asks the cloud provider meanwhile.
 CLOUD_STATUS_TIMEOUT = 20.0
+
+#: Seconds `opencode models` may take. It answers in well under a second through
+#: OpenCode's background service, but starts that service first when none runs.
+OPENCODE_TIMEOUT_SECONDS = 30.0
+
+#: Longest piece of `opencode models` error output shown in doctor.
+OPENCODE_ERROR_CHARS = 200
 
 #: Oldest Python the package supports.
 MIN_PYTHON = (3, 11)
@@ -95,6 +118,7 @@ def run_doctor(
             "search index",
             "redaction profile",
             "project",
+            "opencode",
         )
         checks += [Check(name, Status.SKIP, "needs a valid global config") for name in skipped]
     else:
@@ -105,6 +129,7 @@ def run_doctor(
         checks.append(check_vault(config))
         checks.append(check_index(config))
         checks += check_project_and_profile(config, project_dir)
+        checks.append(check_opencode(config, project_dir))
     checks.append(check_registry())
     return checks
 
@@ -613,7 +638,135 @@ def check_project_and_profile(config: GlobalConfig, project_dir: Path) -> list[C
         )
     else:
         checks.append(Check("project", Status.OK, summary))
+    checks.append(check_redaction_map(effective))
     return checks
+
+
+def check_redaction_map(effective: EffectiveConfig) -> Check:
+    """The proxy blocks the cloud route while the map could be committed (M6); say so
+    here, before a `/cloud` request fails."""
+    name = "redaction map"
+    path = effective.redaction_map
+    if path is None:
+        return Check(name, Status.SKIP, "no identified project")
+    try:
+        check_map_ignored(effective)
+    except RedactionBlocked:
+        repo = paths.git_work_tree(path)
+        return Check(
+            name,
+            Status.WARN,
+            f"{path} is inside the git working tree {repo} and git does not ignore it, so "
+            "the proxy blocks this project's cloud requests (redaction_map_not_ignored)",
+            f"add '.scopecraft/' to {repo}/.gitignore",
+        )
+    return Check(name, Status.OK, f"{path} cannot be committed (git-ignored or not in a repo)")
+
+
+def find_opencode() -> str | None:
+    """The `opencode` executable on PATH (tests replace this)."""
+    return shutil.which("opencode")
+
+
+def _first_line(text: str) -> str:
+    line = next((part.strip() for part in text.splitlines() if part.strip()), "no output")
+    return line[:OPENCODE_ERROR_CHARS]
+
+
+def _offered_models(root: Path, provider_id: str) -> tuple[list[str], list[str], list[str]]:
+    """Run `opencode models` in the project: (models listed, failures, warnings).
+
+    It shows what OpenCode really offers after merging the user's global config, which
+    can override the project's provider deny (A3), so it is the check that matters.
+    """
+    program = find_opencode()
+    if program is None:
+        return [], [], ["`opencode` is not on PATH, so the models it offers were not checked"]
+    try:
+        result = subprocess.run(
+            [program, "models"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=OPENCODE_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return [], [], [f"`opencode models` did not answer within {OPENCODE_TIMEOUT_SECONDS:g} s"]
+    except OSError as exc:
+        return [], [], [f"cannot run `opencode models` ({exc.__class__.__name__})"]
+    if result.returncode != 0:
+        detail = _first_line(result.stderr or result.stdout)
+        return [], [], [f"`opencode models` failed (exit {result.returncode}): {detail}"]
+    listed = parse_model_list(result.stdout)
+    if not listed:
+        return [], [], ["`opencode models` listed no models"]
+    others = [model for model in listed if not model.startswith(f"{provider_id}/")]
+    if others:
+        shown = ", ".join(others[:3]) + (", ..." if len(others) > 3 else "")
+        failure = (
+            f"OpenCode offers {len(others)} model(s) that bypass the proxy ({shown}), so "
+            "requests to them are neither redacted nor approved"
+        )
+        return listed, [failure], []
+    return listed, [], []
+
+
+def check_opencode(config: GlobalConfig, project_dir: Path) -> Check:
+    """The project's OpenCode setup sends every model call to this project's proxy URL."""
+    name = "opencode"
+    root = paths.expand(project_dir)
+    if not paths.project_file(root).parent.exists():
+        return Check(name, Status.SKIP, f"{root} is not a scopecraft project")
+    project = load_project(root)
+    if not project.identified or project.config is None:
+        return Check(name, Status.SKIP, "needs a valid, identified project (see above)")
+    expected = project_base_url(config, project.config.project_id)
+    failures: list[str] = []
+    warnings: list[str] = []
+    provider_id = PROVIDER_ID
+    config_file = root / OPENCODE_FILE_NAME
+    if not config_file.is_file():
+        warnings.append(f"no {OPENCODE_FILE_NAME} in {root}")
+    else:
+        try:
+            data = json.loads(config_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            warnings.append(
+                f"{config_file} is not plain JSON ({exc.__class__.__name__}), so only "
+                "`opencode models` was checked"
+            )
+        else:
+            report = inspect_opencode_config(data, expected, root)
+            failures += report.failures
+            warnings += report.warnings
+            provider_id = report.provider_id or PROVIDER_ID
+    listed, model_failures, model_warnings = _offered_models(root, provider_id)
+    failures += model_failures
+    warnings += model_warnings
+    if failures:
+        return Check(
+            name,
+            Status.FAIL,
+            "; ".join(failures + warnings),
+            "rerun `scopecraft init` here (it prints the expected entries when "
+            f"{OPENCODE_FILE_NAME} exists) and remove `provider.use` allow rules from your "
+            "global OpenCode config, which override the project's denies",
+        )
+    if warnings:
+        return Check(
+            name,
+            Status.WARN,
+            "; ".join(warnings),
+            "see Troubleshooting in docs/setup.md; rerun `scopecraft init` to print the "
+            "expected entries",
+        )
+    return Check(
+        name,
+        Status.OK,
+        f"{OPENCODE_FILE_NAME} points at {expected}; `opencode models` lists only "
+        f"{', '.join(listed)}",
+    )
 
 
 def check_registry() -> Check:

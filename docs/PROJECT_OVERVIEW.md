@@ -2,7 +2,7 @@
 
 *A local-first AI development assistant for ServiceNow developers.*
 
-> **Status:** Design stage. This document explains what the project is meant to do and how it is meant to work. The software is not built yet, and several assumptions are still being validated (marked **[to be validated]**).
+> **Status:** Built and tested through milestone M7 on one Mac setup (see `docs/decisions.md` for the evidence); M8, the setup guide in `docs/setup.md`, is being checked on a fresh machine. The hardening milestone (M9: threat review, dependency audit, log review) is not done yet, so do not use the cloud route with real client code until it is.
 >
 > **Independence notice:** "Scopecraft" is the project name (chosen in M0, D7; the working title was "ServiceNow Assist"). This is an independent project. It is not made by, endorsed by, or affiliated with ServiceNow, and it is not ServiceNow's own "Now Assist" product. ServiceNow is a trademark of ServiceNow, Inc.
 
@@ -96,28 +96,28 @@ The documentation lives in a folder per release and is managed by the sync comma
 * **Redaction before cloud.** Sensitive identifiers become reversible placeholders; the mapping stays on the developer's machine.
 * **Fail closed.** If redaction fails for any reason, the cloud call is blocked rather than sent. So is a cloud call from a project whose redaction map (the list of real names behind the placeholders) could be committed to git: add `.scopecraft/` to the project's `.gitignore`.
 * **Approval (default on).** The developer sees the exact redacted text and approves it before it leaves. This can be turned off in the config; if it is, redaction still applies.
-* **Secrets stay out of files.** API keys are read from an environment variable set only where the proxy runs (or from the system keychain), never stored in config or committed to git. Your company-specific redaction terms live in `~/.scopecraft/`, outside any repository.
+* **Secrets stay out of files.** The proxy reads the API key from an environment variable that you set only in the terminal where it runs (loaded from the macOS Keychain); it is never stored in config or committed to git. Your company-specific redaction terms live in `~/.scopecraft/`, outside any repository.
 * **Project mind maps share your Obsidian vault.** They contain project decisions, so for confidential projects do not keep that vault in a cloud-synced folder, or write the maps to a separate vault with a config setting.
 
 **What redaction cannot do.** Redaction hides names and secrets. It cannot hide *proprietary business logic*, because the logic itself is what the model needs to read. For work where the logic is the confidential part, keep the project local-only. Redaction reduces risk; it does not guarantee zero leakage. Only text can be checked: a request that contains images, audio, video or attached files is never sent to the cloud, and neither is one whose tool names contain a confidential name (unless that exact name is in the profile's allowlist).
 
-## 7. Requirements and Setup (planned)
+## 7. Requirements and Setup
 
 **Requirements**
 * An Apple Silicon Mac (the design targets a MacBook Air with 24GB of memory). Tested in M0: Gemma 4 26B A4B (a mixture-of-experts model, about 15 GB) gave the best speed and answers on 24GB; Qwen2.5 Coder 14B (about 8 GB) is the lighter fallback.
 * LM Studio, OpenCode, OpenChamber, Python 3.11 or newer, and git. Obsidian is used to browse the documentation vault and view project mind maps.
 * Optionally, an API key for a cloud model provider. The default is Groq, which serves open models through an OpenAI-compatible interface and has a free plan; the default model is `openai/gpt-oss-120b`, the best of the cloud models tested in Phase 0. Groq was chosen over NVIDIA's free hosted API because NVIDIA's free terms rule out confidential (client) data and allow it to use prompts to improve its models.
 
-**One-time setup, in order**
-1. Install the tools above.
+**One-time setup, in order** (the exact commands and checks are in `docs/setup.md`)
+1. Install the tools above, then install the `scopecraft` command with `pipx`, so both you and the assistant can run it.
 2. Download the local model named in `local.model` (default Gemma 4 26B A4B; Qwen2.5 Coder 14B if memory is tight) in LM Studio, load it with a context length of at least `local.maxContextTokens` (default 16384), and start its local server.
 3. Create the config file (`~/.scopecraft/config.yaml`) and set `instance.release`. Create the redaction profile (`~/.scopecraft/redaction/default.yaml`) from `redaction/default.example.yaml` and add your company terms; check it with `scopecraft redact-preview <file>`.
 4. If using a cloud model, create an API key (for Groq, at console.groq.com/keys), store it in the Keychain or load it only in the terminal where the proxy runs (not in your shell profile), and put the variable's name in the config.
 5. Run `scopecraft vault sync` to build the documentation vault and its search index for your release, then open that folder as a vault in Obsidian.
 6. Start the proxy with `scopecraft proxy start` in its own terminal (export the cloud key in that terminal first if you use the cloud); it runs until Ctrl-C, listens only on 127.0.0.1 by default, says whether it has the key, asks for cloud approvals in that terminal (or, with `cloud.approvalMode: web`, on a page at `http://127.0.0.1:8787/approve` that needs the code the terminal shows), and prints one metadata-only line per request. With the proxy running, `scopecraft doctor` checks that the cloud provider lists your models.
-7. Point OpenCode at the proxy (it is the agent's only model provider).
+7. Run `scopecraft doctor` to check the whole setup.
 
-**Per project:** run `scopecraft init` in the project folder and answer its questions (confidential or not, cloud allowed or not, app scope, release). It saves them in `.scopecraft/project.json` (git-ignored by default), creates the decision log and the mind map, and, when they are missing, writes the project's OpenCode config (`opencode.json`: the proxy as the only model provider, the trimmed tool set and the documentation search tool) and copies the instruction file `AGENTS.md`. Existing files are never changed; the OpenCode entries are printed instead. The assistant records decisions with `scopecraft state add`, which also updates the mind map; `scopecraft mindmap update` rebuilds it. Then open the folder in OpenChamber or OpenCode.
+**Per project:** run `scopecraft init` in the project folder and answer its questions (confidential or not, cloud allowed or not, app scope, release). It saves them in `.scopecraft/project.json` (git-ignored by default), creates the decision log and the mind map, and, when they are missing, writes the project's OpenCode config (`opencode.json`: the proxy as the only model provider, the trimmed tool set and the documentation search tool) and copies the instruction file `AGENTS.md`. Existing files are never changed; the OpenCode entries are printed instead. Running `scopecraft doctor` in the project then checks that OpenCode offers no model except the proxy's, so nothing can bypass redaction and approval. The assistant records decisions with `scopecraft state add`, which also updates the mind map; `scopecraft mindmap update` rebuilds it. Then open the folder in OpenChamber or OpenCode.
 
 **Where things live:** global settings in `~/.scopecraft/` (config, redaction profile, docs cache, search index); the Obsidian vault at `~/Obsidian/ServiceNowVault` by default (official docs per release, your `custom/` notes, and project mind maps under `projects/`); per-project files in each project's `.scopecraft/` folder (project settings, decision log, redaction map); API keys only in the Keychain or an environment variable set where the proxy runs. Nothing needs a system folder.
 
@@ -153,7 +153,7 @@ The documentation lives in a folder per release and is managed by the sync comma
 * All generated code must be reviewed and tested in a non-production instance before use.
 * The free cloud plan (Groq) has tight limits: about 30 requests and 8,000 tokens a minute and 200,000 tokens a day, which is roughly one large request a minute and a few dozen a day; large requests may not fit at all. The proxy refuses a request that cannot fit before asking you to approve it, and counts the last 24 hours. Groq's terms say it does not train on your prompts and keeps nothing by default except abuse and reliability logs for up to 30 days, with data processed in the US. Check that each client's contract allows sending redacted code to a third party, and keep sensitive projects local-only.
 * A very large vault can make Obsidian slow to open and index. One release is about 52,800 notes (397 MB for brazil), which Obsidian indexed in under 2 minutes in testing; keep only the release you use in the vault. The search index for it is about 390 MB, kept outside the vault.
-* The project depends on third-party tools (OpenCode, OpenChamber, LM Studio, Obsidian) that change over time, and on several assumptions not yet validated.
+* The project depends on third-party tools (OpenCode, OpenChamber, LM Studio, Obsidian) that change over time, and was tested on one setup (MacBook Air, 24 GB, OpenCode 2.3.2, OpenChamber 2.7.3). OpenCode itself connects to opencode.ai on every run; that is not a model call through the proxy, and its purpose has not been identified.
 
 ## 10. Frequently Asked Questions
 
@@ -177,4 +177,4 @@ The documentation lives in a folder per release and is managed by the sync comma
 
 ## 11. Summary
 
-Scopecraft combines a local model, release-specific official documentation, and a redacting, approval-gated path to cloud models, so ServiceNow developers can get AI help grounded in the right docs while limiting what is exposed. Its limits are listed above, and it is still in the design stage.
+Scopecraft combines a local model, release-specific official documentation, and a redacting, approval-gated path to cloud models, so ServiceNow developers can get AI help grounded in the right docs while limiting what is exposed. Its limits are listed above and in the README; the hardening milestone (M9) is still to come.

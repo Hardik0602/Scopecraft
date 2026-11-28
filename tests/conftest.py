@@ -25,6 +25,9 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("SCOPECRAFT_CONFIG", raising=False)
     for name in KEY_VARIABLES:
         monkeypatch.delenv(name, raising=False)
+    # Doctor runs `opencode models`; tests must never start the user's real OpenCode.
+    # Tests of that check install a fake script instead (test_doctor_opencode.py).
+    monkeypatch.setattr("scopecraft.doctor.find_opencode", lambda: None)
     return home
 
 

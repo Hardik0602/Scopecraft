@@ -65,6 +65,8 @@ def test_init_with_yes_uses_defaults(env: dict[str, Path]) -> None:
     assert (data["isConfidential"], data["allowCloud"]) == (True, False)
     assert (env["project"] / "opencode.json").exists() and (env["project"] / "AGENTS.md").exists()
     assert "set up (id p-" in out
+    assert out.rstrip().endswith("then open the folder in OpenChamber or OpenCode.")
+    assert "run `scopecraft doctor` in this folder" in out
 
 
 def test_interactive_init_then_rerun(env: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:

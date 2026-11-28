@@ -157,8 +157,10 @@ The skills replace these prompts. Use the prompts only if a skill does not load.
 
 ## 7. After the build: daily use and maintenance
 
+- **Setup:** follow `docs/setup.md`; it installs the `scopecraft` command with pipx (it must be on PATH, because the assistant runs it too).
 - **Start:** LM Studio server, then load the key and run `scopecraft proxy start` in its own terminal, then open the project in OpenChamber.
-- **New project:** `scopecraft init` in the project folder and answer its questions (they are saved in `.scopecraft/project.json`); it writes `opencode.json` and copies `AGENTS.md` when they are missing (existing ones are left alone and the OpenCode entries are printed), and creates the mind map under `projects/<projectName>/` in the vault.
+- **Update Scopecraft:** `git pull` in the source folder, then `pipx install --force <source folder>`; `scopecraft doctor` checks the result.
+- **New project:** `scopecraft init` in the project folder and answer its questions (they are saved in `.scopecraft/project.json`); it writes `opencode.json` and copies `AGENTS.md` when they are missing (existing ones are left alone and the OpenCode entries are printed), and creates the mind map under `projects/<projectName>/` in the vault. Then `scopecraft doctor` in the folder checks that OpenCode offers only the proxy's model.
 - **Project history:** check that `scopecraft state add` entries appear (the assistant records them); `scopecraft mindmap update` rebuilds the map.
 - **Change a project setting:** rerun `scopecraft init` or edit `.scopecraft/project.json`.
 - **Change release:** edit `instance.release` in `~/.scopecraft/config.yaml`, then `scopecraft vault sync`.
@@ -176,5 +178,5 @@ The skills replace these prompts. Use the prompts only if a skill does not load.
 - ~~Whether `nemotron-3-super-120b-a12b` is good enough, and why the other NVIDIA models fail.~~ They were retired (HTTP 410); Groq `openai/gpt-oss-120b` tested best (M0, A10, D5).
 - ~~NVIDIA's terms and prompt data handling for the free endpoints.~~ Not acceptable for client work (A11); provider switched to Groq (D5).
 - ~~How the proxy handles Groq's free-plan token limits for large requests (Q8, M6).~~ Measured and built in M6 (D14).
-- Whether OpenCode tolerates the approval pause, and whether it can be fully routed through the proxy.
+- ~~Whether OpenCode tolerates the approval pause, and whether it can be fully routed through the proxy.~~ Yes with the project config (A3 in M4, A4 in M6); `scopecraft doctor` checks the routing per project (M8).
 - ~~Whether OpenCode's base prompt fits the local context (A13), and how the proxy identifies each project (A14).~~ Answered in M0: fits only when trimmed, context raised to 16384 (D3); project id in the provider URL works (A14).
