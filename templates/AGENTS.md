@@ -59,7 +59,7 @@ Record each meaningful decision or change with the command (it validates, reject
 scopecraft state add --type decision --summary "<one or two sentences>" --details "<reasons>" --artifact "<table, record or file>" --status done
 ```
 
-Types: `decision | change | issue | question | milestone`; status `open | done | blocked`; `--supersedes <id>` replaces an earlier entry. Append only. Record reasons, not code or chat. Never commit state files unless the user says so.
+Types: `decision | change | issue | question | milestone`; status `open | done | blocked`; `--supersedes <id>` (e.g. `e-0001`) replaces an earlier entry. Append only: if `scopecraft` is not found, tell the user and stop; never write the state file yourself. Record reasons, not code or chat. Never commit state files unless the user says so.
 
 ## 9. Safety
 

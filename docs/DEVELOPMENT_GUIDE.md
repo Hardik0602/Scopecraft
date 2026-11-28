@@ -65,6 +65,8 @@ servicenow-assist/
 │   ├── __init__.py
 │   ├── cli.py                      # typer app: init, vault, proxy, state, mindmap, redact-preview, doctor
 │   ├── doctor.py                   # the checks behind `scopecraft doctor`
+│   ├── project_init.py             # what `scopecraft init` does, without the questions (M7)
+│   ├── opencode_config.py          # the project's opencode.json: provider, pinned agents, trim, MCP (M7)
 │   ├── config/
 │   │   ├── models.py               # pydantic models for global + project config
 │   │   ├── loader.py               # find, parse, validate, merge (global <- project)
@@ -100,7 +102,9 @@ servicenow-assist/
 │   │   ├── store.py                # append-only state.json
 │   │   └── mindmap/
 │   │       ├── base.py             # shared graph model built from state
-│   │       └── canvas.py           # Obsidian Canvas renderer (the only format)
+│   │       ├── canvas.py           # Obsidian Canvas renderer (the only format)
+│   │       ├── location.py         # map path guard and cloud-sync check (M7)
+│   │       └── writer.py           # state file -> canvas file (M7)
 │   ├── mcp/
 │   │   └── server.py               # `scopecraft mcp serve`: stdio MCP server with the search_vault tool
 │   └── util/
@@ -285,8 +289,8 @@ mindmap:
 
 The proxy is one process shared by every project, but `allowCloud`, `isConfidential`, the redaction profile and the redaction map are per project. So every request must say which project it belongs to.
 
-* `scopecraft init` assigns a random `projectId` (a short slug), writes it to `project.json`, and registers `projectId -> absolute project path` in `~/.scopecraft/projects.json`.
-* The project's OpenCode provider points at a project URL: `http://127.0.0.1:8787/p/<projectId>/v1`. `scopecraft init` prints the provider entry (and may offer to write it into the project's `opencode.json`). Validated in M0 (A14) and used by the M4 proxy (Q2 decided, D12).
+* `scopecraft init` assigns a random `projectId` (`p-` plus 8 random lowercase letters and digits, never derived from the project name, which may be a client name), writes it to `project.json`, and registers `projectId -> absolute project path` in `~/.scopecraft/projects.json` (under a file lock). A copied project folder whose id is still registered for an existing folder is refused; a moved one is re-registered.
+* The project's OpenCode provider points at a project URL: `http://127.0.0.1:8787/p/<projectId>/v1`. `scopecraft init` writes the project's `opencode.json` with it when the file is absent (7.9), and otherwise prints it. Validated in M0 (A14) and used by the M4 proxy (Q2 decided, D12).
 * For each request the proxy resolves `projectId` through the registry and loads that project's `project.json`.
 * **Fail closed:** a request with no project id, an unknown id, a missing or unreadable `project.json`, or a project path that no longer exists is treated as `isConfidential: true, allowCloud: false`. It may be served locally; it can never reach the cloud. The proxy logs the reason (without content).
 
@@ -458,9 +462,9 @@ Rules: never send before an explicit approval when the setting is on; after appr
 ### 7.7 Project state and mind map
 
 **State (`state/store.py`)**
-* Append-only JSON list. Each entry: `id`, `timestamp`, `type` (`decision | change | issue | question | milestone`), `summary`, `details`, `artifacts`, `status` (`open | done | blocked`), optional `supersedes` (an earlier id).
-* Provide `append()` only; no edit or delete API. Atomic writes (temp file + rename) and a file lock.
-* Reject entries that appear to contain secrets (reuse the secrets scanner).
+* Append-only JSON list. Each entry: `id` (`e-0001`, `e-0002`, ... in append order), `timestamp` (UTC, `2026-11-28T10:00:00Z`), `type` (`decision | change | issue | question | milestone`), `status` (`open | done | blocked`), `summary` (1 to 500 characters), `details` (up to 5,000), `artifacts` (up to 20 names of up to 300 characters, no duplicates), `supersedes` (an earlier id, or null).
+* Provide `read()` and `append()` only; no edit or delete API. Atomic writes (temp file + rename, mode 0600) under an `fcntl` lock on `<state>.lock` (10 s wait). The whole file is validated before each write (ids in sequence, `supersedes` pointing back); a file that does not parse or validate is an error and is never overwritten.
+* Reject entries that appear to contain secrets (the redaction second-pass scanner); messages name the field and the kind, never the value.
 * **Single entry point:** `scopecraft state add ...` validates the entry, appends it, and **regenerates the mind map in the same step**, so the map stays current whenever the assistant records a decision. (The assistant can still forget to record; `AGENTS.md` makes recording its responsibility, and the README tells the user to check that entries appear.)
 
 **Mind map (`state/mindmap/*`)**
@@ -470,6 +474,9 @@ Rules: never send before an explicit approval when the setting is on; after appr
 * **Confidentiality:** the map contains project decisions, and the default location shares a vault with the public docs. `scopecraft init` must make a best-effort check (for example, a path under `Mobile Documents`, `iCloud`, `Dropbox`) and warn when a confidential project's map would sit in a cloud-synced folder, pointing to `mindmap.outputDir`.
 * `canvas.py` writes Obsidian JSON Canvas with `nodes` (`id`, `type`, `x`, `y`, `width`, `height`, `text`) and `edges` (`id`, `fromNode`, `toNode`, optional `label`). The graph model in `base.py` is a central project node, one branch per entry type, entries as child nodes, and `supersedes` links as edges (superseded entries visibly marked).
 * Output must be **deterministic** (the same state gives byte-identical output), valid JSON, and safe for any text in state entries (quotes, brackets, newlines, very long summaries truncated for node size).
+* **Text safety (M7):** node text is markdown in Obsidian, so every ASCII punctuation mark from state text is backslash-escaped (no live links, embeds, HTML, tags or math), control and format characters are dropped, blank-line runs are collapsed, and text is cut (summary 200, details 300, artifact 80 characters, 5 artifacts shown). Superseded entries are red with a "superseded by" line; `done` entries green, `blocked` yellow.
+* **Location guard (M7):** the map is written only to a `.canvas` file under `<mindmap.outputDir or docs.vaultPath>/projects/` (after resolving symlinks). An `outputDir` inside the docs vault (other than the vault itself), the docs clone or the search index is refused. Docs `file` nodes are added only when the map sits in the docs vault and the artifact is a relative `.md` path of a note that exists there.
+* **Cloud-sync check (M7):** best effort: a path part such as `Mobile Documents`, `CloudStorage`, `iCloud Drive`, `Dropbox`, `Google Drive`, `OneDrive` or `Box`, or a path under `~/Desktop` or `~/Documents` while Finder's setting for iCloud Desktop & Documents sync is on (`defaults read com.apple.finder FXICloudDriveDesktop` / `FXICloudDriveDocuments` is `1`; any failure counts as off).
 * `scopecraft mindmap update` regenerates the file on demand.
 * The **knowledge vault is not the mind map.** The vault notes are shared reference documentation per release, managed by `vault sync`; the mind map is per-project history, managed by the mind map writer. They sit in the same Obsidian vault in separate folders (`<release>/` and `projects/`), and neither tool touches the other's folder.
 
@@ -478,14 +485,14 @@ Rules: never send before an explicit approval when the setting is on; after appr
 | Command | Purpose |
 |---|---|
 | `scopecraft doctor [--project-dir DIR]` | Check config, LM Studio reachability, proxy status, API key env var present (name only, never print the value), vault freshness, git, optional tools, and the project registry (paths that no longer exist); print fixes; exit 1 on any failure. Built in M1: Python, config, git, LM Studio (`GET /models`, is `local.model` served), key variable, redaction profile, current project (valid, registered), registry. Added in M2: vault freshness (manifest `checkedAt` against `docs.syncWarnAfterDays`). Added in M3: search index (exists, built for the current settings, docs note count matches the vault). Added in M4: proxy status (`GET /health` on `proxy.listen`: running and the same version as the CLI; not running is a warning). and LM Studio's loaded context (`/api/v0/models`: warn when `local.model` is not loaded or its `loaded_context_length` is below `local.maxContextTokens`; servers without that endpoint are not checked). Added in M5: the redaction profile is parsed and validated (invalid is a failure; missing stays a warning). Added in M6: `cloud`, asked through the running proxy (`GET /cloud/status`; doctor never calls the provider): whether the proxy has the key, whether the provider lists each configured model (401, the Cloudflare block or a missing model fail), the approval mode and the last 24 hours' usage; SKIP when the proxy is not running. Added later: OpenCode provider check (M7/M8) |
-| `scopecraft init` | Ask for the project settings and write `.scopecraft/project.json` with a new `projectId`; register the project in `~/.scopecraft/projects.json`; create the state file; create the mind map in the Obsidian vault (with the cloud-sync warning from 7.7); print (or offer to write) the project's OpenCode config: the provider entry for the project URL (6a) plus the trimmed `policies` and `permissions` from 7.9; offer to copy `templates/AGENTS.md` into the project as `AGENTS.md` if absent; remind about `.gitignore`. Rerunning it on an initialized project shows the current settings and lets the user change them, keeping `projectId` |
+| `scopecraft init [--project-dir DIR] [--name N] [--confidential/--not-confidential] [--allow-cloud/--no-cloud] [--app-scope S] [--release R] [--module M] [--yes]` | Ask for the project settings (flags answer a question; `--yes` takes the current or default values; with no terminal and no `--yes`, `--name` and the two yes/no flags are required) and write `.scopecraft/project.json` with a new random `projectId` (6a); write `.scopecraft/.gitignore` (`*`) if absent and say to commit that folder only to a private repo; register the project in `~/.scopecraft/projects.json`; create the state file; create the mind map in the Obsidian vault (with the cloud-sync warning from 7.7, and a note when the project's release has no search index); write the project's `opencode.json` (7.9) and copy `templates/AGENTS.md` as `AGENTS.md` when they are absent, after asking (`--yes` writes them); an existing file is never changed, and the OpenCode config is printed instead. Rerunning it shows the current settings and lets the user change them, keeping `projectId` and `createdAt`; a renamed project leaves its old map in place with a notice. A mind map path another registered project uses is refused |
 | `scopecraft vault sync` | Build/update vault and update its search index (7.1) |
 | `scopecraft vault reindex [--release R]` | Rebuild the search index from files on disk, including `custom/` (7.2) |
 | `scopecraft vault search "<q>" [-k N] [--release R]` | Query the index; prints exactly what `search_vault` returns (7.2) |
 | `scopecraft mcp serve [--project-dir DIR]` | Run the `search_vault` MCP server on stdin/stdout; OpenCode starts it (7.2, 7.9) |
 | `scopecraft proxy start [--allow-non-loopback]` | Run the proxy in the foreground until Ctrl-C; prints the listen address, the project URL format and a cloud line (provider, models, whether `cloud.apiKeyEnv` is set, never its value, and the approval mode), warns if LM Studio does not serve `local.model`, and exits with a clear error if the port is taken. In terminal mode it asks for cloud approvals in this terminal; in web mode it refuses to start when its stdout is redirected, because the approval code is printed there (7.3, 7.5) |
-| `scopecraft state add` | Append a state entry and regenerate the mind map (7.7) |
-| `scopecraft mindmap update` | Regenerate the Obsidian Canvas mind map from the state file |
+| `scopecraft state add --type T --summary S [--details D] [--artifact A]... [--status open\|done\|blocked] [--supersedes ID] [--project-dir DIR]` | Append a state entry and regenerate the mind map (7.7); prints the new id. If the map cannot be written, the entry is kept and the command exits 1 naming `scopecraft mindmap update` |
+| `scopecraft mindmap update [--project-dir DIR]` | Regenerate the Obsidian Canvas mind map from the state file |
 | `scopecraft redact-preview <file> [--project-dir DIR]` | Show what would be sent to the cloud for a file, using the project's profile and map; changes nothing (7.6) |
 
 All commands: clear errors, non-zero exit codes on failure, `--help` text, and no stack traces for expected errors.
@@ -505,7 +512,7 @@ All commands: clear errors, non-zero exit codes on failure, `--help` text, and n
   5. Run `scopecraft vault sync`, then open `docs.vaultPath` as a vault in Obsidian.
   6. Run `scopecraft proxy start`.
   7. Check the search: `scopecraft vault search "GlideRecord addQuery"` lists official docs notes.
-  8. Per project: `scopecraft init` and answer its questions (they are saved in `.scopecraft/project.json`); add the printed provider entry and the `search_vault` MCP entry (`scopecraft mcp serve --project-dir <project>`, above) to the project's OpenCode config if `init` did not write them; open the folder in OpenChamber or OpenCode. `init` copies the `AGENTS.md` template into the project. The mind map appears in the Obsidian vault under `projects/<projectName>/`.
+  8. Per project: `scopecraft init` and answer its questions (they are saved in `.scopecraft/project.json`); `init` writes the project's `opencode.json` (provider, pinned agents, trim, `search_vault` MCP entry) when there is none; if the project already had one, add the printed entries to it by hand; open the folder in OpenChamber or OpenCode. `init` copies the `AGENTS.md` template into the project. The mind map appears in the Obsidian vault under `projects/<projectName>/`.
   9. Day to day: start LM Studio's server and the proxy, then work in OpenChamber or OpenCode.
   10. To change release: edit `instance.release` in the config, run `scopecraft vault sync`. To add your own knowledge: put notes in `<vaultPath>/custom/`, then run `scopecraft vault reindex`. To leave parts of the official docs out: set `docs.exclude`, then run `scopecraft vault sync`. To change a project's settings: rerun `scopecraft init`.
 

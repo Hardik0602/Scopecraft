@@ -10,9 +10,13 @@ The proxy uses `resolve_project()` for every request. Anything that goes wrong
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import tempfile
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from scopecraft.config.loader import ProjectContext, load_project
@@ -22,6 +26,9 @@ from scopecraft.util import paths
 REGISTRY_VERSION = 1
 _FILE_MODE = 0o600
 _DIR_MODE = 0o700
+#: How long `register` waits for another `scopecraft init` to finish writing the registry.
+LOCK_TIMEOUT_SECONDS = 10.0
+_LOCK_POLL_SECONDS = 0.05
 
 
 class RegistryError(Exception):
@@ -75,17 +82,45 @@ def register(
     )  # raises ValidationError for a malformed id
     target = registry if registry is not None else paths.registry_path()
     location = paths.expand(project_dir)
-    projects = load_registry(target)
-    current = projects.get(project_id)
-    if current == location:
-        return
-    if current is not None and not replace:
-        raise RegistryError(
-            f"project id {project_id!r} is already registered for {current}; "
-            "rerun with replace if the project moved"
-        )
-    projects[project_id] = location
-    _write_atomic(target, projects)
+    with _locked(target):  # two `init` runs at once must not lose an entry
+        projects = load_registry(target)
+        current = projects.get(project_id)
+        if current == location:
+            return
+        if current is not None and not replace:
+            raise RegistryError(
+                f"project id {project_id!r} is already registered for {current}; "
+                "rerun with replace if the project moved"
+            )
+        projects[project_id] = location
+        _write_atomic(target, projects)
+
+
+@contextmanager
+def _locked(target: Path) -> Iterator[None]:
+    """Hold an exclusive lock on `<registry>.lock` while the registry is read and rewritten."""
+    lock_path = target.with_name(target.name + ".lock")
+    try:
+        lock_path.parent.mkdir(mode=_DIR_MODE, parents=True, exist_ok=True)
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, _FILE_MODE)
+    except OSError as exc:
+        raise RegistryError(f"cannot lock {target} ({exc.__class__.__name__})") from None
+    try:
+        deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise RegistryError(
+                        f"{target} has been locked by another command for more than "
+                        f"{LOCK_TIMEOUT_SECONDS:g} s; try again"
+                    ) from None
+                time.sleep(_LOCK_POLL_SECONDS)
+        yield
+    finally:
+        os.close(fd)
 
 
 def stale_entries(registry: Path | None = None) -> list[tuple[str, Path]]:

@@ -6,22 +6,40 @@ import asyncio
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 
 from scopecraft import __version__
-from scopecraft.config.loader import ConfigError, effective_config, load_global, load_project
+from scopecraft.config.loader import (
+    ConfigError,
+    EffectiveConfig,
+    effective_config,
+    load_global,
+    load_project,
+)
 from scopecraft.config.models import GlobalConfig, split_listen
 from scopecraft.doctor import Status, check_local_server, run_doctor
 from scopecraft.mcp.server import run_stdio
+from scopecraft.opencode_config import OPENCODE_FILE_NAME
+from scopecraft.project_init import (
+    AGENTS_FILE_NAME,
+    Answers,
+    InitError,
+    InitResult,
+    existing_project,
+    initialize,
+)
 from scopecraft.proxy.app import TOKEN_HEADER, ProxyStartError, bind_socket, create_app, serve
 from scopecraft.proxy.approval_terminal import TerminalApprover
 from scopecraft.proxy.approval_web import WebApprover
 from scopecraft.proxy.cloud_client import read_key
 from scopecraft.proxy.cloud_route import CloudRuntime
 from scopecraft.redaction.engine import RedactionBlocked, preview_text
+from scopecraft.state.mindmap.writer import MindmapError, update_mindmap
+from scopecraft.state.store import ENTRY_STATUSES, ENTRY_TYPES, StateError, StateStore, validate_new
 from scopecraft.util import logging as sclog
+from scopecraft.util import paths
 from scopecraft.vault.index import IndexSummary, SearchIndexError, rebuild_index
 from scopecraft.vault.layout import VaultError
 from scopecraft.vault.search import format_results, search
@@ -121,6 +139,283 @@ def redact_preview(
     for note in result.notes:
         typer.echo(note, err=True)
     typer.echo(f"replaced: {counts}", err=True)
+
+
+def _stdin_is_terminal() -> bool:
+    """True when `init` can ask questions (a separate function so tests can patch it)."""
+    return sys.stdin.isatty()
+
+
+def _ask_text(label: str, default: str) -> str:
+    return str(typer.prompt(label, default=default, show_default=bool(default))).strip()
+
+
+def _project_dir_option(help_text: str) -> Any:
+    return typer.Option("--project-dir", help=help_text, file_okay=False)
+
+
+@app.command()
+def init(
+    project_dir: Annotated[
+        Path, _project_dir_option("Project folder to set up (default: the current folder).")
+    ] = Path(),
+    name: Annotated[
+        str | None, typer.Option("--name", help="Project name (also the mind map folder).")
+    ] = None,
+    confidential: Annotated[
+        bool | None,
+        typer.Option(
+            "--confidential/--not-confidential", help="Whether the project holds client data."
+        ),
+    ] = None,
+    allow_cloud: Annotated[
+        bool | None,
+        typer.Option("--allow-cloud/--no-cloud", help="Whether the proxy may use the cloud."),
+    ] = None,
+    app_scope: Annotated[
+        str | None, typer.Option("--app-scope", help="Application scope, e.g. x_acme_widget.")
+    ] = None,
+    release: Annotated[
+        str | None,
+        typer.Option("--release", help="ServiceNow release; '' = instance.release."),
+    ] = None,
+    module: Annotated[
+        str | None, typer.Option("--module", help="Target module or area (free text).")
+    ] = None,
+    yes: Annotated[
+        bool,
+        typer.Option(
+            "--yes",
+            "-y",
+            help="Do not ask: use the current or default values and write the OpenCode "
+            "config and AGENTS.md when they are missing.",
+        ),
+    ] = False,
+) -> None:
+    """Set up this folder as a scopecraft project, or change its settings.
+
+    Writes .scopecraft/project.json, registers the project, creates its state file and
+    mind map, and writes opencode.json and AGENTS.md if they are missing (never
+    overwritten). Rerun it to change settings; the project id is kept.
+    """
+    config = _load_config()
+    root = paths.expand(project_dir)
+    try:
+        previous = existing_project(root) if root.is_dir() else None
+    except InitError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    interactive = not yes and _stdin_is_terminal()
+    if previous is not None:
+        typer.echo(f"Current settings of {previous.project_name} ({previous.project_id}):")
+        typer.echo(
+            f"  confidential: {previous.is_confidential}, cloud allowed: {previous.allow_cloud}, "
+            f"app scope: {previous.app_scope or '-'}, release: {previous.sn_release or 'default'}, "
+            f"module: {previous.target_module or '-'}"
+        )
+    defaults = Answers(
+        project_name=previous.project_name if previous else root.name,
+        is_confidential=previous.is_confidential if previous else True,
+        allow_cloud=previous.allow_cloud if previous else False,
+        app_scope=previous.app_scope if previous else "",
+        sn_release=previous.sn_release if previous else None,
+        target_module=previous.target_module if previous else "",
+    )
+    missing = [
+        flag
+        for flag, value in (
+            ("--name", name),
+            ("--confidential/--not-confidential", confidential),
+            ("--allow-cloud/--no-cloud", allow_cloud),
+        )
+        if value is None
+    ]
+    if missing and not yes and not interactive:
+        typer.echo(
+            f"Error: no terminal to ask in; pass {', '.join(missing)} (or --yes for the "
+            "current or default values).",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    if interactive:
+        name = name if name is not None else _ask_text("Project name", defaults.project_name)
+        if confidential is None:
+            confidential = typer.confirm(
+                "Is the project confidential (client code or data)?",
+                default=defaults.is_confidential,
+            )
+        if allow_cloud is None:
+            allow_cloud = typer.confirm(
+                "May the proxy send redacted requests to the cloud model?",
+                default=defaults.allow_cloud,
+            )
+        if app_scope is None:
+            app_scope = _ask_text("Application scope (blank for none)", defaults.app_scope)
+        if release is None:
+            release = _ask_text(
+                f"ServiceNow release (blank = instance.release, {config.instance.release})",
+                defaults.sn_release or "",
+            )
+        if module is None:
+            module = _ask_text("Target module or area (blank for none)", defaults.target_module)
+    answers = Answers(
+        project_name=name if name is not None else defaults.project_name,
+        is_confidential=confidential if confidential is not None else defaults.is_confidential,
+        allow_cloud=allow_cloud if allow_cloud is not None else defaults.allow_cloud,
+        app_scope=app_scope if app_scope is not None else defaults.app_scope,
+        sn_release=(release or None) if release is not None else defaults.sn_release,
+        target_module=module if module is not None else defaults.target_module,
+    )
+
+    def wanted(file_name: str, question: str) -> bool:
+        if (root / file_name).exists():
+            return False
+        return yes or (interactive and typer.confirm(question, default=True))
+
+    write_opencode = wanted(OPENCODE_FILE_NAME, f"Write {OPENCODE_FILE_NAME} for OpenCode?")
+    copy_agents = wanted(AGENTS_FILE_NAME, f"Copy the {AGENTS_FILE_NAME} instruction file?")
+    try:
+        result = initialize(
+            config, root, answers, write_opencode=write_opencode, copy_agents=copy_agents
+        )
+    except InitError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    _print_init(result)
+
+
+def _print_init(result: InitResult) -> None:
+    project = result.project
+    verb = "set up" if result.created else "updated"
+    typer.echo(f"Project {project.project_name} {verb} (id {project.project_id}) in {result.root}")
+    cloud = "cloud allowed" if project.allow_cloud else "cloud not allowed"
+    kind = "confidential" if project.is_confidential else "not confidential"
+    typer.echo(f"  settings:  .scopecraft/project.json ({kind}, {cloud})")
+    typer.echo(f"  registry:  {paths.registry_path()}")
+    typer.echo(f"  state:     {project.project_state_path}")
+    typer.echo(f"  mind map:  {result.map.path} ({result.map.entries} entries)")
+    typer.echo(f"  AGENTS.md: {_ACTION_TEXT[result.agents]}")
+    typer.echo(f"  {OPENCODE_FILE_NAME}: {_ACTION_TEXT[result.opencode]}")
+    if result.gitignore_written:
+        typer.echo(
+            "  .scopecraft/ is git-ignored (.scopecraft/.gitignore); commit it only to a "
+            "private repo, and only if the client allows it"
+        )
+    if result.opencode != "written":
+        typer.echo(
+            f"\nThe project's OpenCode config (add the provider, agents, policies, "
+            f"permissions and mcp entries to {OPENCODE_FILE_NAME} by hand):"
+        )
+        typer.echo(result.opencode_text, nl=False)
+    for warning in result.warnings:
+        typer.echo(f"Warning: {warning}")
+    for notice in result.notices:
+        typer.echo(f"Note: {notice}")
+
+
+_ACTION_TEXT = {
+    "written": "written",
+    "exists": "already there, not changed",
+    "skipped": "not written",
+}
+
+
+def _project_or_exit(config: GlobalConfig, project_dir: Path) -> EffectiveConfig:
+    context = load_project(project_dir)
+    if not context.identified:
+        typer.echo(
+            f"Error: not a scopecraft project ({context.reason}); run `scopecraft init` there.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    return effective_config(config, context)
+
+
+state_app = typer.Typer(help="Record project decisions in the append-only state log.")
+app.add_typer(state_app, name="state")
+
+
+@state_app.command("add")
+def state_add(
+    entry_type: Annotated[str, typer.Option("--type", help=f"One of: {', '.join(ENTRY_TYPES)}.")],
+    summary: Annotated[str, typer.Option("--summary", help="One or two sentences.")],
+    details: Annotated[str, typer.Option("--details", help="Reasons and context.")] = "",
+    artifact: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--artifact",
+            help="A table, record, file or vault note (e.g. brazil/api-reference/x.md); "
+            "repeat for several.",
+        ),
+    ] = None,
+    status: Annotated[
+        str, typer.Option("--status", help=f"One of: {', '.join(ENTRY_STATUSES)}.")
+    ] = "open",
+    supersedes: Annotated[
+        str | None, typer.Option("--supersedes", help="Id of an earlier entry this replaces.")
+    ] = None,
+    project_dir: Annotated[
+        Path, _project_dir_option("Project folder (default: the current folder).")
+    ] = Path(),
+) -> None:
+    """Append an entry to the project's state and regenerate its mind map.
+
+    Entries cannot be edited or deleted; record a new one with --supersedes instead.
+    Text that looks like a secret is refused.
+    """
+    config = _load_config()
+    effective = _project_or_exit(config, project_dir)
+    if effective.state_path is None:  # pragma: no cover - identified projects have one
+        raise typer.Exit(code=1)
+    try:
+        new = validate_new(
+            {
+                "type": entry_type,
+                "summary": summary,
+                "details": details,
+                "artifacts": list(artifact or []),
+                "status": status,
+                "supersedes": supersedes,
+            }
+        )
+        entry = StateStore(effective.state_path).append(new)
+    except StateError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(f"Recorded {entry.id} ({entry.type}, {entry.status}).")
+    try:
+        result = update_mindmap(effective)
+    except MindmapError as exc:
+        typer.echo(
+            f"Error: the entry is saved, but the mind map was not updated: {exc}. "
+            "Fix that, then run `scopecraft mindmap update`.",
+            err=True,
+        )
+        raise typer.Exit(code=1) from None
+    typer.echo(f"Mind map updated: {result.path}")
+
+
+mindmap_app = typer.Typer(help="The project's Obsidian Canvas mind map.")
+app.add_typer(mindmap_app, name="mindmap")
+
+
+@mindmap_app.command("update")
+def mindmap_update(
+    project_dir: Annotated[
+        Path, _project_dir_option("Project folder (default: the current folder).")
+    ] = Path(),
+) -> None:
+    """Regenerate the mind map from the project's state file."""
+    config = _load_config()
+    effective = _project_or_exit(config, project_dir)
+    try:
+        result = update_mindmap(effective)
+    except MindmapError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(
+        f"Mind map updated: {result.path} ({result.entries} entries, {result.doc_links} docs links)"
+    )
 
 
 vault_app = typer.Typer(

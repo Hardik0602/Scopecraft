@@ -158,7 +158,8 @@ The skills replace these prompts. Use the prompts only if a skill does not load.
 ## 7. After the build: daily use and maintenance
 
 - **Start:** LM Studio server, then load the key and run `scopecraft proxy start` in its own terminal, then open the project in OpenChamber.
-- **New project:** `scopecraft init` in the project folder and answer its questions (they are saved in `.scopecraft/project.json`); it copies `AGENTS.md` and prints the OpenCode provider entry for the project.
+- **New project:** `scopecraft init` in the project folder and answer its questions (they are saved in `.scopecraft/project.json`); it writes `opencode.json` and copies `AGENTS.md` when they are missing (existing ones are left alone and the OpenCode entries are printed), and creates the mind map under `projects/<projectName>/` in the vault.
+- **Project history:** check that `scopecraft state add` entries appear (the assistant records them); `scopecraft mindmap update` rebuilds the map.
 - **Change a project setting:** rerun `scopecraft init` or edit `.scopecraft/project.json`.
 - **Change release:** edit `instance.release` in `~/.scopecraft/config.yaml`, then `scopecraft vault sync`.
 - **Add your own knowledge:** put notes in `<vault>/custom/`, then `scopecraft vault reindex`. Check what the assistant will find with `scopecraft vault search "<words>"`.
