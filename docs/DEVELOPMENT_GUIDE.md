@@ -561,7 +561,7 @@ Work one milestone at a time. Stop for the user's review at the end of each.
 
 **M8: Integration and docs**
 * OpenCode/OpenChamber setup, `docs/setup.md`, README with honest limits, `templates/AGENTS.md` and `docs/PROJECT_OVERVIEW.md` kept in sync with the real command names and config keys.
-* **Done when:** a fresh machine can follow `docs/setup.md` to a working session.
+* **Done when:** a fresh machine can follow `docs/setup.md` to a working session. (Moved to future scope on 2026-11-29, D18; M8 closed without it.)
 
 **M9: Hardening**
 * Threat review (section 9), dependency audit, error-message review, log review for leaks, performance pass on the target Mac.

@@ -126,7 +126,7 @@ Some items need your hands; Claude Code can write throwaway scripts for the rest
 | M7 State and mind map | M | `scopecraft init`, `scopecraft state add`, append-only log, Obsidian Canvas mind map in the vault |
 | M8 Integration and docs | M | `docs/setup.md`, README with honest limits, templates and overview in sync with the real commands |
 
-**Gate:** a fresh machine, following `docs/setup.md` only, reaches a working session.
+**Gate:** a fresh machine, following `docs/setup.md` only, reaches a working session. (Moved to future scope by the user on 2026-11-29, D18: Phase 3 closed without it; the run is in the ideas list in `docs/decisions.md`.)
 
 ### Phase 4: hardening (M9)
 

@@ -4,6 +4,8 @@ This guide takes a Mac with nothing installed to a working Scopecraft session: a
 
 You do not need to be a programmer. You will copy commands into the Terminal app and click through a few installers. Do the steps **in order**; each one ends with a check, so if something goes wrong you notice it right away. Plan on an hour or more, most of it waiting for downloads.
 
+This guide has not yet been tested on a fresh Mac, so a label or message may differ from what you see; if so, note it and carry on with the closest match.
+
 **Testing this guide for someone?** Fill in [`setup-test-report.md`](setup-test-report.md) as you go and send it back.
 
 ---

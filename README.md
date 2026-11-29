@@ -4,7 +4,7 @@ A local-first AI assistant for ServiceNow developers. It runs a model on your Ma
 
 > **Independence notice.** Scopecraft is an independent project. It is not made by, endorsed by or affiliated with ServiceNow, and it is not ServiceNow's "Now Assist". ServiceNow is a trademark of ServiceNow, Inc.
 
-> **Status.** Milestones M0 to M7 are built and tested (see `docs/decisions.md`); M8 (this README and `docs/setup.md`) is being checked on a fresh machine. The final hardening milestone (M9: threat review, dependency audit, log review) is **not done yet. Do not use the cloud route with real client code until it is**; until then, set `allowCloud: false` for client projects or `cloud.enabled: false` everywhere.
+> **Status.** Milestones M0 to M8 are built and tested on one Mac (see `docs/decisions.md`). `docs/setup.md` has not yet been followed on a fresh Mac; that check is planned for later. The final hardening milestone (M9: threat review, dependency audit, log review) is **not done yet. Do not use the cloud route with real client code until it is**; until then, set `allowCloud: false` for client projects or `cloud.enabled: false` everywhere.
 
 ## How it works
 
@@ -59,7 +59,7 @@ Every command has `--help`.
 - **The free cloud plan is small.** Groq's free plan allows about 30 requests and 8,000 tokens a minute and 200,000 tokens a day, roughly one agent request a minute. The proxy refuses a request that cannot fit before asking you to approve it. Its daily count starts again when the proxy restarts.
 - **Third-party terms.** Groq's terms say it does not train on your prompts and keeps only abuse and reliability logs for up to 30 days, in the US. Check that each client's contract allows sending redacted code to a third party; if not, set `allowCloud: false` for that project.
 - **Mind maps hold project decisions.** They sit in your Obsidian vault by default; for confidential projects keep that vault out of cloud-synced folders or set `mindmap.outputDir`. `scopecraft init` warns when it can tell.
-- **Tested on one setup.** An Apple Silicon MacBook Air with 24 GB, OpenCode 2.3.2, OpenChamber 2.7.3 and LM Studio with Gemma 4 26B A4B. The web approval page (`cloud.approvalMode: web`) is tested only with mocks; terminal approval was tested with real sessions.
+- **Tested on one setup.** An Apple Silicon MacBook Air with 24 GB, OpenCode 2.3.2, OpenChamber 2.7.3 and LM Studio with Gemma 4 26B A4B. The web approval page (`cloud.approvalMode: web`) is tested only with mocks; terminal approval was tested with real sessions. `docs/setup.md` was written for a fresh Mac but has not been run on one yet, so some steps or app labels may not match what you see.
 - **Not built:** the Now SDK `explain` export (`docs.includeNowSdkExplain` is accepted but only prints a notice), connections to a ServiceNow instance, and Windows support.
 
 ## Where things live
