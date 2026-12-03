@@ -499,6 +499,7 @@ Reasons in the proxy log (`reason=...`) and what to do:
 - `too_large_minute`, `day_limit`, `limit_wait_timeout`, `cloud_too_large`, `cloud_rate_limited`: the request does not fit the free plan's limits. Continue locally, or try later.
 - `approval_denied`, `approval_timeout`, `approval_error`: you said no, did not answer in time, or the approval could not be asked. Nothing was sent.
 - `redaction_map_not_ignored`: the project's list of hidden names could be saved into git. Add a line `.scopecraft/` to the project's `.gitignore` file.
+- `redaction_map_outside_project`: `redactionMapPath` in the project's `.scopecraft/project.json` points outside that `.scopecraft/` folder. Set it back to `./.scopecraft/redaction.map.json`.
 - Other `redaction_...` reasons: hiding confidential names failed (for example a password it could not replace, an image, or a confidential tool name). Nothing was sent.
 - `cloud_key_rejected`, `cloud_client_blocked`: Groq refused the key, or its firewall refused the request. Run `scopecraft doctor` while the proxy runs; create a new key if needed (step 6).
 

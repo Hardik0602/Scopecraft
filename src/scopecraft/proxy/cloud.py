@@ -47,6 +47,7 @@ from scopecraft.config.loader import EffectiveConfig
 from scopecraft.proxy.upstream import estimate_prompt_tokens
 from scopecraft.redaction.engine import (
     REASON_MAP_NOT_IGNORED,
+    REASON_MAP_OUTSIDE_PROJECT,
     RedactionBlocked,
     redact_for_cloud,
     restore_response,
@@ -55,6 +56,7 @@ from scopecraft.redaction.mapping import RedactionMap
 from scopecraft.redaction.profile import RedactionProfile
 from scopecraft.redaction.stream import ChunkRestorer
 from scopecraft.util import childenv, paths
+from scopecraft.util.paths import PROJECT_DIR_NAME as PROJECT_DIR
 
 #: Seconds `git check-ignore` may take before the check fails closed.
 GIT_CHECK_SECONDS = 10
@@ -84,6 +86,33 @@ class PreparedCloud:
     digest: str
     # The profile the payload was redacted with (see RedactionResult.profile).
     profile: RedactionProfile | None = None
+
+
+def check_map_inside_project(effective: EffectiveConfig) -> None:
+    """Block unless the map, after resolving links, is inside the project's `.scopecraft/`.
+
+    The map holds every confidential original seen in the project, in plain text. The
+    agent can edit `redactionMapPath` in project.json; without this it could move the map
+    into a cloud-synced folder or anywhere else it can read (M9 security review 4,
+    finding 2). `scopecraft init` writes `./.scopecraft/redaction.map.json`.
+    """
+    path = effective.redaction_map
+    root = effective.project.root
+    if path is None or root is None:
+        return  # an unidentified project is blocked by redaction itself
+    allowed = (root / PROJECT_DIR).resolve()
+    try:
+        inside = path.resolve().is_relative_to(allowed)
+    except (OSError, RuntimeError):  # a link loop, an unreadable folder
+        inside = False
+    if not inside:
+        raise RedactionBlocked(
+            REASON_MAP_OUTSIDE_PROJECT,
+            f"redactionMapPath in project.json points outside the project's {PROJECT_DIR}/ "
+            f"folder ({path}); the map holds every confidential name in plain text, so it "
+            f"must stay at {allowed}/ (the default is ./{PROJECT_DIR}/redaction.map.json). "
+            "Nothing was sent",
+        )
 
 
 def check_map_ignored(effective: EffectiveConfig) -> None:
@@ -140,6 +169,7 @@ def payload_digest(project_id: str, payload: dict[str, Any], restore_key: str = 
 
 def prepare_sync(body: dict[str, Any], effective: EffectiveConfig) -> PreparedCloud:
     """Check the map, redact `body` and size it. Raises RedactionBlocked. Blocking."""
+    check_map_inside_project(effective)
     check_map_ignored(effective)
     lock_timeout = float(effective.global_config.redaction.map_lock_timeout_seconds)
     result = redact_for_cloud(body, effective, lock_timeout=lock_timeout)

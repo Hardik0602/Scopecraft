@@ -52,7 +52,8 @@ cloud:
   maxRetryWaitSeconds: 30     # longest Retry-After honoured before the single retry (0 to 600)
   apiKeyKeychainService: groq # macOS Keychain service the proxy reads the key from at start (macOS asks you to allow it).
                               # The key then never sits in a process environment, which other programs can read (M9).
-                              # "" = read it from apiKeyEnv instead (other systems; weaker).
+                              # "" = read it from apiKeyEnv instead (other systems; weaker: while the proxy runs,
+                              # any program you run can read the key from its environment, e.g. with `ps -E`).
   apiKeyEnv: GROQ_API_KEY     # NAME of the environment variable used when apiKeyKeychainService is "", never the key itself.
                               # Never export it in your shell profile; on a Mac, leave it unset.
   requireApproval: true       # pause and ask before any cloud send

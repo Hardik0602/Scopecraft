@@ -52,6 +52,7 @@ REASON_UNSUPPORTED_CONTENT = "redaction_unsupported_content"
 REASON_TOOL_NAME = "redaction_tool_name"
 REASON_INTERNAL = "redaction_internal_error"
 REASON_MAP_NOT_IGNORED = "redaction_map_not_ignored"
+REASON_MAP_OUTSIDE_PROJECT = "redaction_map_outside_project"
 REASONS = frozenset(
     {
         REASON_NO_PROJECT,
@@ -64,6 +65,7 @@ REASONS = frozenset(
         REASON_TOOL_NAME,
         REASON_INTERNAL,
         REASON_MAP_NOT_IGNORED,
+        REASON_MAP_OUTSIDE_PROJECT,
     }
 )
 

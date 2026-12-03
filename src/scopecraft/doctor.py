@@ -42,7 +42,7 @@ from scopecraft.opencode_config import (
     parse_model_list,
     project_base_url,
 )
-from scopecraft.proxy.cloud import check_map_ignored
+from scopecraft.proxy.cloud import check_map_ignored, check_map_inside_project
 from scopecraft.proxy.cloud_client import key_label
 from scopecraft.redaction.engine import RedactionBlocked
 from scopecraft.redaction.profile import EXAMPLE_PROFILE_NAME, ProfileError, load_profile
@@ -685,6 +685,17 @@ def check_redaction_map(effective: EffectiveConfig) -> Check:
     path = effective.redaction_map
     if path is None:
         return Check(name, Status.SKIP, "no identified project")
+    try:
+        check_map_inside_project(effective)
+    except RedactionBlocked:
+        return Check(
+            name,
+            Status.FAIL,
+            f"{path} is outside the project's .scopecraft/ folder, so the proxy blocks this "
+            "project's cloud requests (redaction_map_outside_project)",
+            "set redactionMapPath in .scopecraft/project.json back to "
+            "./.scopecraft/redaction.map.json",
+        )
     try:
         check_map_ignored(effective)
     except RedactionBlocked:

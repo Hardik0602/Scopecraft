@@ -296,7 +296,9 @@ def create_app(
     async def models(request: Request, project_id: str | None) -> Response:
         if (problem := guard(request, "models")) is not None:
             return problem
-        ctx = identify_request(config, project_id, registry=registry)
+        # The same identification as chat requests, so the header reports a
+        # settings_weakened block too (M9 security review 4, finding 3).
+        ctx = await asyncio.to_thread(identify, project_id)
         data = [{"id": config.local.model, "object": "model", "owned_by": "scopecraft"}]
         return JSONResponse({"object": "list", "data": data}, headers=_route_headers(ctx))
 

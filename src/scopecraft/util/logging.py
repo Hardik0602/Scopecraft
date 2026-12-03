@@ -85,6 +85,7 @@ VOCABULARY: Mapping[str, frozenset[str]] = {
             "redaction_tool_name",
             "redaction_internal_error",
             "redaction_map_not_ignored",
+            "redaction_map_outside_project",
             # a cloud reply that cannot be passed on (proxy/cloud.py)
             "cloud_reply_unknown_placeholder",
             # cloud limits (proxy/limits.py)

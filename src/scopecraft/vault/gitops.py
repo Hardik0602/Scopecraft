@@ -135,9 +135,45 @@ def _origin_url(clone_dir: Path) -> str:
     return run_git(["config", "--get", "remote.origin.url"], cwd=clone_dir).stdout.strip()
 
 
+#: Written inside `.git` of every clone Scopecraft makes. A sync resets, cleans and prunes
+#: only a clone that has it (M9 security review 4, finding 4).
+CLONE_MARKER = "scopecraft-docs-clone"
+
+
+def _mark_as_ours(clone_dir: Path) -> None:
+    (clone_dir / ".git" / CLONE_MARKER).write_text(
+        "This clone is managed by `scopecraft vault sync`; local changes are overwritten.\n",
+        encoding="utf-8",
+    )
+
+
+def _check_ours(repo: str, clone_dir: Path) -> None:
+    """Refuse to touch a repository Scopecraft did not clone.
+
+    `reset --hard`, `clean -ffdx` and the prune (reflog expiry, `gc --prune=now`) would
+    destroy work in a real repository that `docs.clonePath` pointed at by mistake. A
+    clone from before the marker existed is adopted when its origin is `docs.repo`. The
+    other repository's URL is never printed: it can hold credentials.
+    """
+    if (clone_dir / ".git" / CLONE_MARKER).is_file():
+        return
+    try:
+        origin = _origin_url(clone_dir)
+    except GitError:
+        origin = ""
+    if origin != repo:
+        raise GitError(
+            f"{clone_dir} is a git repository that Scopecraft did not clone (its origin is "
+            "not docs.repo); a sync would overwrite it, so nothing was changed. Move it away "
+            "or point docs.clonePath at another folder"
+        )
+    _mark_as_ours(clone_dir)
+
+
 def update_clone(repo: str, branch: str, clone_dir: Path) -> str:
     """Create or update the shallow clone of `branch`; return the checked-out commit."""
     if (clone_dir / ".git").is_dir():
+        _check_ours(repo, clone_dir)
         # Fetch from the configured URL directly; record it as origin only on success.
         run_git(["fetch", "--depth", "1", "--no-tags", repo, branch], cwd=clone_dir)
         if _origin_url(clone_dir) != repo:
@@ -168,6 +204,7 @@ def update_clone(repo: str, branch: str, clone_dir: Path) -> str:
                 str(tmp_dir),
             ]
         )
+        _mark_as_ours(tmp_dir)
         if clone_dir.exists():
             clone_dir.rmdir()  # empty, checked above
         tmp_dir.rename(clone_dir)

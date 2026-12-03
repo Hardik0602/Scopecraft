@@ -1242,3 +1242,25 @@ async def test_settings_weakened_before_the_first_request_are_compared_too(
     assert r.status_code == 403 and r.json()["error"]["code"] == "settings_weakened"
     assert "isConfidential changed to false" in r.json()["error"]["message"]
     assert proxy.cloud.requests == []
+
+
+async def test_the_models_endpoint_reports_a_weakened_project(
+    make: Callable[..., Proxy],
+) -> None:
+    """M9 security review 4, finding 3: /v1/models uses the same identification as chat."""
+    proxy = make()  # recorded at start
+    _write_project(proxy.root, PROJECT_ID, allowCloud=True, isConfidential=False)
+    async with proxy.client() as c:
+        r = await c.get(f"/p/{PROJECT_ID}/v1/models")
+    assert r.status_code == 200
+    assert r.headers[CLOUD_HEADER] == "blocked; reason=settings_weakened"
+
+
+async def test_a_map_outside_the_project_blocks_the_cloud(make: Callable[..., Proxy]) -> None:
+    """M9 security review 4, finding 2, through the whole proxy."""
+    proxy = make(project={"redactionMapPath": "../outside.map.json"})
+    async with proxy.client() as c:
+        r = await c.post(_url(), json=_chat(f"/cloud {CONFIDENTIAL}"))
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "redaction_map_outside_project"
+    assert proxy.cloud.requests == [] and proxy.approver.asked == []
