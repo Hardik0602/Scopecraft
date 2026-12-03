@@ -10,6 +10,8 @@ Thank you for testing the Scopecraft setup guide. The goal is to find out whethe
 4. Take screenshots where it helps (**Cmd + Shift + 4**, then drag over the area; the picture lands on your Desktop) and send them with the form.
 5. Send the filled-in form and screenshots back to the person who asked you to test.
 
+**With an AI helper** ([`testing-with-an-ai-helper.md`](testing-with-an-ai-helper.md)): your AI keeps a copy of this form in `~/scopecraft-test` and fills it in with you, so you do not need to copy it anywhere. Read what it wrote before you send it.
+
 ## Rules
 
 - **Never paste your Groq API key, any password, or your Mac's login password** into this form or a screenshot. If a key appears on screen, leave it out of the screenshot. If you think a key was shared by mistake, delete it at console.groq.com and create a new one.
@@ -26,6 +28,7 @@ Thank you for testing the Scopecraft setup guide. The goal is to find out whethe
 - Free disk space before you started: ...
 - Was anything already installed? (Homebrew, git, Python, LM Studio, OpenCode, OpenChamber, Obsidian): ...
 - Before you started, did `git --version` in Terminal print a version, or ask to install developer tools? ... (this decides which removal steps you run at the end)
+- Had you used git with GitHub on this Mac before? ... (this decides whether you remove git's GitHub sign-in at the end)
 - How comfortable are you with Terminal? (never used it / a little / often): ...
 
 ## Step by step
@@ -145,6 +148,21 @@ Stay in the same chat and ask about 10 more questions, for example: *How do I wr
 
 - The final check: what did `scopecraft --version`, `opencode --version` and `brew --version` print after reopening Terminal? ...
 - Did Homebrew's uninstaller list leftover files? Paste the list: ...
+- If you got the files with git and it asked for a token: did you remove git's GitHub sign-in and delete the token on GitHub (step 14.2)? ...
+
+## AI helper (only if an AI guided you)
+
+See [`testing-with-an-ai-helper.md`](testing-with-an-ai-helper.md).
+
+- Which AI did you use, and which version? ...
+- Which steps did the AI run itself, and which did you do? ...
+- Did it ever do or suggest something the guide did not say? What? ...
+- Did you say no to a command it wanted to run? Which one, and why? ...
+- Paste its final HELP LOG and summary (check that no key, token or password is in them):
+
+```
+...
+```
 
 ## Overall
 

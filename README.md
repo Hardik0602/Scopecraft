@@ -4,7 +4,7 @@ A local-first AI assistant for ServiceNow developers. It runs a model on your Ma
 
 > **Independence notice.** Scopecraft is an independent project. It is not made by, endorsed by or affiliated with ServiceNow, and it is not ServiceNow's "Now Assist". ServiceNow is a trademark of ServiceNow, Inc.
 
-> **Status.** Milestones M0 to M9 are built and tested on one Mac (see `docs/decisions.md`). `docs/setup.md` has not yet been followed on a fresh Mac; that check is planned for later. The hardening milestone (M9: threat review in `docs/threat-review.md`, pinned and audited dependencies, log and error review, performance pass) is done, and three independent security reviews found no blocking issue. **Before using the cloud route with real client code**, read the cloud provider's current terms (Groq) and check that the client's contract allows sending redacted code to it; otherwise set `allowCloud: false` for that project (or `cloud.enabled: false` everywhere).
+> **Status.** Milestones M0 to M9 are built and tested on one Mac (see `docs/decisions.md`). `docs/setup.md` has not yet been followed on a fresh Mac; that check is planned for later. The hardening milestone (M9: threat review in `docs/threat-review.md`, pinned and audited dependencies, log and error review, performance pass) is done, and seven independent security reviews found no blocking issue (the small fixes after the seventh have not had their own review yet). **Before using the cloud route with real client code**, read the cloud provider's current terms (Groq) and check that the client's contract allows sending redacted code to it; otherwise set `allowCloud: false` for that project (or `cloud.enabled: false` everywhere).
 
 ## How it works
 

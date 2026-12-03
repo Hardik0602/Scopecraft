@@ -1,5 +1,7 @@
 # Scopecraft: build instructions for Claude Code
 
+> **Helping someone test `docs/setup.md` on their Mac, not building Scopecraft?** Then this file does not apply to you. Follow the instructions for the AI in `docs/testing-with-an-ai-helper.md` instead.
+
 This repo builds `scopecraft`, a local-first AI assistant for ServiceNow developers (Python 3.11+, CLI). Claude Code is used only to build it. The finished tool runs on OpenChamber/OpenCode, LM Studio and a cloud API key (Groq for now, see D5 in `docs/decisions.md`); it does not depend on Claude Code or Anthropic's API.
 
 ## Read first, in this order

@@ -6,7 +6,7 @@ You do not need to be a programmer. You will copy commands into the Terminal app
 
 This guide has not yet been tested on a fresh Mac, so a label or message may differ from what you see; if so, note it and carry on with the closest match.
 
-**Testing this guide for someone?** Fill in [`setup-test-report.md`](setup-test-report.md) as you go and send it back.
+**Testing this guide for someone?** Fill in [`setup-test-report.md`](setup-test-report.md) as you go and send it back. To have a command-line AI (such as Claude Code) take you through the test and the removal, start with [`testing-with-an-ai-helper.md`](testing-with-an-ai-helper.md) instead.
 
 ---
 
@@ -572,6 +572,14 @@ security delete-generic-password -s groq
 ```
 
 Then delete the key on Groq's website too: go to **console.groq.com**, open **API Keys**, and delete it. If you do not want the account any more, delete it in Groq's settings.
+
+Remove the GitHub sign-in that git saved in the Keychain, only if you got the files with git (step 3, Way 2), git asked you for a token, and you had not used git with GitHub on this Mac before (otherwise this signs your own git out of GitHub):
+
+```bash
+printf 'protocol=https\nhost=github.com\n\n' | git credential reject
+```
+
+Then delete the token on GitHub too: on github.com, click your picture (top right) > **Settings** > **Developer settings** > **Personal access tokens**, and delete the one you made for this.
 
 ### 14.3 Other project folders
 

@@ -328,3 +328,5 @@ Each test above except `test_a_map_path_outside_still_gets_the_redaction_map_pat
 | 2 | info | The last checks went by path: a folder renamed out of the project after the walk still passed (the path no longer exists, so it resolves inside), and the write followed the handle to the new place | **Fixed:** after the lock and before the write, the folder handle's device and inode must match the folder the path names (`_require_same_folder`), else `MapOutsideProjectError`. `::test_a_folder_moved_out_while_the_map_is_open_is_refused`, `::test_a_folder_moved_out_before_the_read_is_refused` (both not refused on `5b88dac`); `::test_a_normal_request_still_saves_the_map` guards the normal case. `test_review6_fixes.py::test_a_swap_after_the_last_check_cannot_redirect_the_write` now expects a refusal instead of a save into the moved folder (stricter) |
 
 What remains is a rename in the instant between the handle check and the `renameat`, by a process that could copy the map anyway.
+
+These fixes are in `b6cfdef` and have not had a fresh-session review of their own yet (`/security-review 5b88dac..HEAD`).
