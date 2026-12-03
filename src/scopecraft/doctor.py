@@ -367,7 +367,7 @@ def check_cloud(config: GlobalConfig, http_client: httpx.Client | None = None) -
             name,
             Status.SKIP,
             "the proxy is not running, so the cloud models were not checked",
-            "start `scopecraft proxy start` (with the key in its terminal), then run doctor again",
+            "start `scopecraft proxy start` in its own terminal, then run doctor again",
         )
     finally:
         if http_client is None:
