@@ -43,9 +43,10 @@ from scopecraft.opencode_config import (
     project_base_url,
 )
 from scopecraft.proxy.cloud import check_map_ignored
+from scopecraft.proxy.cloud_client import key_label
 from scopecraft.redaction.engine import RedactionBlocked
 from scopecraft.redaction.profile import EXAMPLE_PROFILE_NAME, ProfileError, load_profile
-from scopecraft.util import paths
+from scopecraft.util import childenv, paths
 from scopecraft.util.timeutil import parse_iso_utc
 from scopecraft.vault.index import (
     SearchIndexError,
@@ -165,7 +166,12 @@ def check_git() -> Check:
         )
     try:
         result = subprocess.run(
-            [git, "--version"], capture_output=True, text=True, timeout=5, check=False
+            [git, "--version"],
+            env=childenv.child_env(),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return Check("git", Status.FAIL, f"cannot run git ({exc.__class__.__name__})")
@@ -386,9 +392,10 @@ def check_cloud(config: GlobalConfig, http_client: httpx.Client | None = None) -
         return Check(
             name,
             Status.WARN,
-            f"the running proxy has no ${cloud.api_key_env}, so every cloud request is refused",
-            f"stop the proxy, export {cloud.api_key_env} in its terminal only (from the Keychain), "
-            "and start it again",
+            f"the running proxy has no key from {key_label(cloud)}, so every cloud request "
+            "is refused",
+            "store the key as docs/setup.md step 6 says, then stop the proxy and start it again "
+            "(on a Mac it asks the Keychain, and macOS asks you to allow it)",
         )
     listing = data.get("modelList")
     if not isinstance(listing, dict):
@@ -414,7 +421,7 @@ def check_cloud(config: GlobalConfig, http_client: httpx.Client | None = None) -
         return Check(
             name,
             Status.FAIL,
-            f"{cloud.provider} rejected the key in ${cloud.api_key_env} (HTTP 401)",
+            f"{cloud.provider} rejected the key in {key_label(cloud)} (HTTP 401)",
             "create a new key at the provider's console and put it in the Keychain",
         )
     if status != 200:
@@ -448,11 +455,29 @@ def check_cloud(config: GlobalConfig, http_client: httpx.Client | None = None) -
 
 
 def check_cloud_key(config: GlobalConfig) -> Check:
-    """Check that the key variable exists. Its value is never read."""
+    """Where the proxy will take the key from. The key itself is never read here: doctor
+    does not ask the Keychain (that would show a prompt and load the key into doctor)."""
     name = "cloud key"
-    variable = config.cloud.api_key_env
-    if not config.cloud.enabled:
+    cloud = config.cloud
+    variable = cloud.api_key_env
+    if not cloud.enabled:
         return Check(name, Status.SKIP, "cloud.enabled is false")
+    if cloud.api_key_keychain_service:
+        if variable in os.environ:
+            return Check(
+                name,
+                Status.WARN,
+                f"${variable} is set in this shell, but the proxy reads the key from "
+                f"{key_label(cloud)}; a key in an environment can be read by other programs",
+                f"remove the export line from your shell profile if it is there, open a new "
+                f"terminal, and never export {variable} on this Mac (docs/setup.md step 8)",
+            )
+        return Check(
+            name,
+            Status.OK,
+            f"the proxy reads it from {key_label(cloud)} at start (not checked here; the "
+            "`cloud` line shows whether the running proxy has it)",
+        )
     if variable in os.environ:
         return Check(name, Status.OK, f"${variable} is set in this shell (value not shown)")
     return Check(
@@ -594,6 +619,17 @@ def check_project_and_profile(config: GlobalConfig, project_dir: Path) -> list[C
         checks.append(Check("redaction profile", Status.WARN, warning))
 
     project_file = paths.project_file(project_dir)
+    if paths.is_global_folder(project_dir):
+        checks.append(
+            Check(
+                "project",
+                Status.SKIP,
+                f"{paths.expand(project_dir)} is your home folder: its .scopecraft folder holds "
+                "Scopecraft's global settings, not a project; run doctor in a project folder "
+                "to check one",
+            )
+        )
+        return checks
     if not project_file.parent.exists():
         checks.append(
             Check(
@@ -686,6 +722,7 @@ def _offered_models(root: Path, provider_id: str) -> tuple[list[str], list[str],
         result = subprocess.run(
             [program, "models"],
             cwd=root,
+            env=childenv.child_env(),  # never the cloud key: opencode.json may load plugins
             capture_output=True,
             text=True,
             timeout=OPENCODE_TIMEOUT_SECONDS,

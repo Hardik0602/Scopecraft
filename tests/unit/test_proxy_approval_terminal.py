@@ -209,3 +209,53 @@ def test_describe_escapes_the_payload() -> None:
         loop.close()
     assert "\x9b" not in text and "\\u009b" in text
     assert text.rstrip().endswith("(denied automatically in 10 s):")
+
+
+def test_describe_shows_the_redaction_settings() -> None:
+    """M9 threat review F2 (a): the user sees which settings redacted the payload."""
+    settings = (
+        "redaction: NOT confidential project; profile /tmp/p.yaml: 0 terms, 0 term words",
+        "changed since the proxy first served this project (not weaker): 2 more terms",
+    )
+    from scopecraft.proxy.approval import PendingApproval
+
+    loop = asyncio.new_event_loop()
+    try:
+        future = loop.create_future()
+        text = describe(
+            PendingApproval("id", "csrf", _info(settings=settings), 0, 60, future), 60, 0
+        )
+    finally:
+        loop.close()
+    head = text.split("-" * 72)[0]
+    assert settings[0] in head and settings[1] in head
+
+
+async def test_a_log_line_below_the_prompt_brings_the_question_back() -> None:
+    """M9 log review: proxy log lines (stderr) from other requests land below a waiting
+    prompt; the question is printed again after them, without the payload."""
+    from scopecraft.util import logging as sclog
+
+    approvals, keyboard, out, clock = await _setup(grace=1.0)
+    task = asyncio.create_task(approvals.ask(_info()))
+    await _until(lambda: approvals.pending())
+    shown = out.getvalue()
+    sclog.log_event("request", status=200)
+    sclog.log_event("request", status=200)  # a burst reprints once
+    await _until(lambda: "(still waiting" in out.getvalue())
+    added = out.getvalue()[len(shown) :]
+    assert added.count("(still waiting for the cloud request above)") == 1
+    assert "openai/gpt-oss-120b, then openai/gpt-oss-20b" in added
+    assert "<TABLE_1>" not in added  # not the payload again
+    clock.now += 1.1  # past the grace of the first prompt; the reprint did not restart it
+    keyboard.type("y")
+    assert await task == "approved"
+
+
+async def test_no_reprint_when_nothing_is_waiting() -> None:
+    from scopecraft.util import logging as sclog
+
+    _, _, out, _ = await _setup()
+    sclog.log_event("request", status=200)
+    await asyncio.sleep(0.01)
+    assert out.getvalue() == ""

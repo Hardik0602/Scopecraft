@@ -59,6 +59,9 @@ class ApprovalInfo:
     est_tokens: int
     counts: dict[str, int]
     payload: dict[str, Any]
+    # The project's redaction settings and any change since the proxy first served it
+    # (settings and counts only; proxy/settings_guard.py).
+    settings: tuple[str, ...] = ()
 
 
 @dataclass

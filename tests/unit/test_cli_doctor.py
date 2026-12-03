@@ -344,7 +344,8 @@ def test_proxy_ipv6_listen_url(mock_http: Callable[[Handler], None]) -> None:
 
 
 def test_cloud_key_missing_and_disabled() -> None:
-    missing = doctor.check_cloud_key(GlobalConfig())
+    env_mode = GlobalConfig.model_validate({"cloud": {"apiKeyKeychainService": ""}})
+    missing = doctor.check_cloud_key(env_mode)
     assert missing.status is Status.WARN
     assert "GROQ_API_KEY" in missing.detail
     disabled = doctor.check_cloud_key(GlobalConfig.model_validate({"cloud": {"enabled": False}}))
@@ -353,9 +354,28 @@ def test_cloud_key_missing_and_disabled() -> None:
 
 def test_cloud_key_uses_configured_name(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ACME_TEST_KEY", "gsk_FAKE0000000000000000000000000000000000")
-    config = GlobalConfig.model_validate({"cloud": {"apiKeyEnv": "ACME_TEST_KEY"}})
+    config = GlobalConfig.model_validate(
+        {"cloud": {"apiKeyEnv": "ACME_TEST_KEY", "apiKeyKeychainService": ""}}
+    )
     check = doctor.check_cloud_key(config)
     assert check.status is Status.OK
+    assert "FAKE" not in check.format()
+
+
+def test_cloud_key_from_the_keychain_is_not_read_by_doctor() -> None:
+    """M9 (F7): the proxy reads the Keychain; doctor only says so (no prompt, no key)."""
+    check = doctor.check_cloud_key(GlobalConfig())
+    assert check.status is Status.OK
+    assert "Keychain item 'groq'" in check.detail and "not checked here" in check.detail
+
+
+def test_cloud_key_variable_set_while_the_keychain_is_used_warns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_FAKE0000000000000000000000000000000000")
+    check = doctor.check_cloud_key(GlobalConfig())
+    assert check.status is Status.WARN
+    assert "can be read by other programs" in check.detail
     assert "FAKE" not in check.format()
 
 
@@ -458,7 +478,7 @@ def test_cloud_skipped_when_the_proxy_is_not_running(mock_http: Callable[[Handle
 def test_cloud_key_missing_in_the_proxy(mock_http: Callable[[Handler], None]) -> None:
     reply = httpx.Response(200, json=_cloud_status(keyPresent=False, modelList=None))
     check = _cloud_check(mock_http, reply)
-    assert check.status is doctor.Status.WARN and "$GROQ_API_KEY" in check.detail
+    assert check.status is doctor.Status.WARN and "Keychain item 'groq'" in check.detail
 
 
 def test_cloud_model_not_listed_fails(mock_http: Callable[[Handler], None]) -> None:
@@ -508,3 +528,15 @@ def test_cloud_status_sends_the_local_token(mock_http: Callable[[Handler], None]
         GlobalConfig.model_validate({"proxy": {"localToken": "local-FAKE-token-001"}})
     )
     assert seen[0].headers["X-Scopecraft-Token"] == "local-FAKE-token-001"
+
+
+def test_doctor_in_the_home_folder_is_not_a_project(
+    config_file: Path, isolated_env: Path, mock_http: Callable[[Handler], None]
+) -> None:
+    """M9 (user-run 2026-11-30): in the home folder doctor reported a failed project at
+    ~/.scopecraft/project.json and suggested `scopecraft init` there."""
+    assert (isolated_env / ".scopecraft").is_dir()  # the global folder exists
+    result = runner.invoke(app, ["doctor", "--project-dir", str(isolated_env)])
+    assert "[FAIL] project" not in result.output
+    assert "[SKIP] project" in result.output and "is your home folder" in result.output
+    assert "global settings" in result.output

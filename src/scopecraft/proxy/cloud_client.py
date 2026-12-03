@@ -33,9 +33,15 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import pwd
 import random
+import re
+import stat
+import subprocess
+import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, TypeVar
 
 import httpx
@@ -44,6 +50,7 @@ from scopecraft import __version__
 from scopecraft.config.models import CloudConfig
 from scopecraft.proxy.limits import CloudLimiter, Reservation
 from scopecraft.proxy.upstream import UpstreamError, error_excerpt
+from scopecraft.util import childenv
 
 T = TypeVar("T")
 
@@ -68,10 +75,174 @@ _MESSAGE_FIELDS = frozenset(
 )
 
 
+#: Account and request ids in provider error messages (Groq's 413 names the user's
+#: organization, `org_01...`): hidden before the message reaches the agent (M9).
+_PROVIDER_ID_RE = re.compile(
+    r"\b(?P<kind>org|organization|proj|project|user|acct|account|req|request)_"
+    r"[A-Za-z0-9]{6,}\b"
+)
+
+
+def provider_excerpt(response: httpx.Response) -> str:
+    """The provider's error message, shortened, with account and request ids hidden."""
+    return _PROVIDER_ID_RE.sub(lambda m: f"{m['kind']}_<hidden>", error_excerpt(response))
+
+
+#: Seconds to wait for `security`: macOS may show a dialog and wait for the user.
+KEYCHAIN_TIMEOUT_SECONDS = 120
+
+
+def key_label(cloud: CloudConfig) -> str:
+    """Where the proxy takes the key from, for messages (never the key)."""
+    if cloud.api_key_keychain_service:
+        return f"the Keychain item {cloud.api_key_keychain_service!r}"
+    return f"${cloud.api_key_env}"
+
+
+#: The macOS Keychain tool. Always this path, never found through PATH: a program of
+#: the user could put its own `security` earlier on PATH, show the same macOS prompt
+#: and keep a copy of the key (M9 security review 3, finding 1).
+SECURITY_TOOL = Path("/usr/bin/security")
+
+
+def trusted_tool(path: Path) -> str | None:
+    """`path` as a string if it is a system program: a regular file (not a link) owned by
+    root that neither its group nor others can write; otherwise None."""
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0:
+        return None
+    if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return None
+    return str(path)
+
+
+def locate_security(platform: str) -> str | None:
+    """`/usr/bin/security` on macOS when it is a system program; PATH is never searched."""
+    if platform != "darwin":
+        return None
+    return trusted_tool(SECURITY_TOOL)
+
+
+def find_security() -> str | None:
+    """The macOS `security` tool at its fixed path, or None (tests replace this, so no
+    test reads the user's real Keychain)."""
+    return locate_security(sys.platform)
+
+
+def keychain_account() -> str:
+    """The macOS user name: the account docs/setup.md stores the item under (`$USER`)."""
+    return pwd.getpwuid(os.getuid()).pw_name
+
+
+def read_keychain_key(
+    service: str, *, account: str | None = None, timeout: float = KEYCHAIN_TIMEOUT_SECONDS
+) -> tuple[str | None, str]:
+    """(key, "") from the Keychain item with this service, or (None, why not).
+
+    macOS asks the user to allow the read unless the item trusts `security` already.
+    The key goes from `security`'s output straight into this process's memory: never
+    into an environment, which other programs of the user can read (M9, F7). Problems
+    never include the output.
+    """
+    tool = find_security()
+    if tool is None:
+        return None, "the macOS Keychain tool (`security`) is not available here"
+    try:
+        result = subprocess.run(
+            # Service AND account: a second item with the same service under another
+            # account (made by another program, trusting `security`, so no prompt)
+            # must not be the one picked (M9 security review 3, finding 2).
+            [
+                tool,
+                "find-generic-password",
+                "-s",
+                service,
+                "-a",
+                account or keychain_account(),
+                "-w",
+            ],
+            env=childenv.child_env(),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None, f"the Keychain prompt was not answered within {timeout:g} s"
+    except OSError as exc:
+        return None, f"cannot run `security` ({exc.__class__.__name__})"
+    if result.returncode == 44:  # errSecItemNotFound
+        return None, f"there is no Keychain item with service {service!r} for your macOS account"
+    if result.returncode != 0:
+        return None, (
+            f"the Keychain did not give the key (exit {result.returncode}; "
+            "access denied or the prompt was cancelled?)"
+        )
+    try:
+        value = result.stdout.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return None, f"the Keychain item {service!r} does not hold text"
+    if not value or any(char.isspace() for char in value):
+        return None, f"the Keychain item {service!r} is empty or holds more than one word"
+    return value, ""
+
+
+@dataclass(frozen=True)
+class LoadedKey:
+    """The cloud key for the proxy, where it came from, and notes for its terminal."""
+
+    key: str | None = field(repr=False)  # never in a repr, a traceback or a log
+    source: str = "none"  # "keychain", "environment" or "none"
+    notes: tuple[str, ...] = ()
+
+
+def load_key(cloud: CloudConfig) -> LoadedKey:
+    """The key the proxy uses: from the Keychain when `cloud.apiKeyKeychainService` is
+    set (the variable is then never used), else from `cloud.apiKeyEnv`."""
+    in_environment = read_key(cloud) is not None
+    if cloud.api_key_keychain_service:
+        notes: list[str] = []
+        if in_environment:
+            notes.append(
+                f"{cloud.api_key_env} is set in this terminal; it is not used, but any program "
+                "you run can read it from this process. Close this terminal and start the "
+                "proxy in a new one where it is not set (docs/setup.md step 8)"
+            )
+        key, problem = read_keychain_key(cloud.api_key_keychain_service)
+        if key is None:
+            return LoadedKey(None, "none", (f"no cloud key: {problem}", *notes))
+        return LoadedKey(key, "keychain", tuple(notes))
+    key = read_key(cloud)
+    if key is None:
+        return LoadedKey(None, "none")
+    return LoadedKey(
+        key,
+        "environment",
+        (
+            f"the cloud key comes from ${cloud.api_key_env}: any program you run can read it "
+            "from this process while it runs. On a Mac, set cloud.apiKeyKeychainService "
+            "(docs/setup.md step 6)",
+        ),
+    )
+
+
 def read_key(cloud: CloudConfig) -> str | None:
     """The cloud key from the variable named by `cloud.apiKeyEnv`, or None if unset or empty."""
     value = os.environ.get(cloud.api_key_env, "").strip()
     return value or None
+
+
+def forget_key(cloud: CloudConfig) -> None:
+    """Remove the key's variable from this process's environment (threat review F1).
+
+    Called by `scopecraft proxy start` once the cloud client has read the key, so no
+    program the proxy starts afterwards (git in a project folder, osascript) can
+    inherit it, whatever environment the caller passes.
+    """
+    os.environ.pop(cloud.api_key_env, None)
 
 
 def standard_fields(event: dict[str, Any]) -> dict[str, Any]:
@@ -284,8 +455,8 @@ class CloudClient:
         if self._key is None:
             raise UpstreamError(
                 "cloud_no_key",
-                f"no cloud key: set the environment variable {self.cloud.api_key_env} "
-                "in the terminal that runs `scopecraft proxy start`",
+                f"no cloud key: the proxy found none in {key_label(self.cloud)} when it "
+                "started; store it there (docs/setup.md step 6) and restart the proxy",
                 status=503,
             )
         return {"Authorization": f"Bearer {self._key}"}
@@ -310,7 +481,7 @@ class CloudClient:
     def _classify(self, response: httpx.Response, model: str) -> UpstreamError | _Retryable:
         """Turn a non-200 response into a final error or a retryable one."""
         code = response.status_code
-        excerpt = error_excerpt(response)
+        excerpt = provider_excerpt(response)
         detail = f": {excerpt}" if excerpt else ""
         if code == 403 and CLOUDFLARE_BLOCK in response.text:
             return UpstreamError(
@@ -323,7 +494,7 @@ class CloudClient:
         if code == 401:
             return UpstreamError(
                 "cloud_key_rejected",
-                f"the cloud provider rejected the key in {self.cloud.api_key_env} (HTTP 401)",
+                f"the cloud provider rejected the key in {key_label(self.cloud)} (HTTP 401)",
                 status=502,
                 upstream_status=code,
             )

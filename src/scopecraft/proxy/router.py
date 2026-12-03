@@ -52,6 +52,9 @@ class RequestContext:
     # Short code why cloud is blocked ("" when allowed); one of util/logging VOCABULARY.
     cloud_block_code: str
     route: Route = "local"
+    # A longer explanation for the agent when the block code alone does not say what
+    # to do (settings_weakened: what got weaker and how to accept it). No content.
+    block_detail: str = ""
 
     @property
     def project_id(self) -> str | None:
@@ -229,8 +232,10 @@ def matches_architecture(text: str, patterns: list[str]) -> bool:
     return any(re.search(pattern, text, re.IGNORECASE) for pattern in patterns)
 
 
-def _refusal(trigger: Trigger, code: str, est: int, max_context: int) -> str:
+def _refusal(trigger: Trigger, code: str, est: int, max_context: int, detail: str = "") -> str:
     why = f"the cloud is blocked for this request (reason: {code})"
+    if detail:
+        why = f"{why}: {detail}"
     if trigger == "user_request":
         return f"scopecraft proxy: the message asks for the cloud with {CLOUD_MARKER}, but {why}."
     return (
@@ -266,6 +271,7 @@ def decide_route(
     clean = strip_cloud_markers(body)
     est = estimate_prompt_tokens(clean)
     max_context = global_config.local.max_context_tokens
+    detail = ctx.block_detail if block == ctx.cloud_block_code else ""
 
     trigger: Trigger | None = None
     if asked and "user_request" in enabled:
@@ -296,12 +302,16 @@ def decide_route(
         trigger = "user_request"
         block = block or "trigger_disabled"
         return decision(
-            "local", refuse=True, message=_refusal("user_request", block, est, max_context)
+            "local",
+            refuse=True,
+            message=_refusal("user_request", block, est, max_context, detail),
         )
     if trigger is None:
         return decision("local")
     if not block:
         return decision("cloud")
     if trigger in REFUSING_TRIGGERS:
-        return decision("local", refuse=True, message=_refusal(trigger, block, est, max_context))
+        return decision(
+            "local", refuse=True, message=_refusal(trigger, block, est, max_context, detail)
+        )
     return decision("local")

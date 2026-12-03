@@ -40,6 +40,7 @@ ALL_TRIGGERS: tuple[Trigger, ...] = get_args(Trigger)
 # Release names and similar identifiers become folder names, so keep them tame.
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+_KEYCHAIN_SERVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _PROJECT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 
 #: Chat request fields `local.requestDefaults` may not set: the proxy chooses the model,
@@ -327,6 +328,10 @@ class CloudConfig(ConfigModel):
     # Longest `Retry-After` the proxy honours before its single retry; longer waits fail.
     max_retry_wait_seconds: int = Field(default=30, ge=0, le=600)
     api_key_env: str = "GROQ_API_KEY"
+    # macOS Keychain service the proxy reads the key from at start (M9, F7): the key then
+    # never sits in a process environment, which other programs of the user can read.
+    # "" turns it off; the proxy then uses the variable named by api_key_env (weaker).
+    api_key_keychain_service: str = "groq"
     require_approval: bool = True
     approval_mode: ApprovalMode = "terminal"
     approval_timeout_seconds: int = Field(default=120, gt=0)
@@ -348,6 +353,16 @@ class CloudConfig(ConfigModel):
             raise ValueError(
                 "must be the NAME of an environment variable (letters, digits, '_'), "
                 "e.g. GROQ_API_KEY; never the key itself"
+            )
+        return value
+
+    @field_validator("api_key_keychain_service")
+    @classmethod
+    def _api_key_keychain_service(cls, value: str) -> str:
+        if value and not _KEYCHAIN_SERVICE_RE.match(value):
+            raise ValueError(
+                "must be a Keychain service NAME (letters, digits, '.', '_', '-'; at most 64), "
+                'e.g. groq, or "" to read the key from cloud.apiKeyEnv; never the key itself'
             )
         return value
 

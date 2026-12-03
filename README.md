@@ -4,7 +4,7 @@ A local-first AI assistant for ServiceNow developers. It runs a model on your Ma
 
 > **Independence notice.** Scopecraft is an independent project. It is not made by, endorsed by or affiliated with ServiceNow, and it is not ServiceNow's "Now Assist". ServiceNow is a trademark of ServiceNow, Inc.
 
-> **Status.** Milestones M0 to M8 are built and tested on one Mac (see `docs/decisions.md`). `docs/setup.md` has not yet been followed on a fresh Mac; that check is planned for later. The final hardening milestone (M9: threat review, dependency audit, log review) is **not done yet. Do not use the cloud route with real client code until it is**; until then, set `allowCloud: false` for client projects or `cloud.enabled: false` everywhere.
+> **Status.** Milestones M0 to M9 are built and tested on one Mac (see `docs/decisions.md`). `docs/setup.md` has not yet been followed on a fresh Mac; that check is planned for later. The hardening milestone (M9: threat review in `docs/threat-review.md`, pinned and audited dependencies, log and error review, performance pass) is done, and three independent security reviews found no blocking issue. **Before using the cloud route with real client code**, read the cloud provider's current terms (Groq) and check that the client's contract allows sending redacted code to it; otherwise set `allowCloud: false` for that project (or `cloud.enabled: false` everywhere).
 
 ## How it works
 
@@ -52,8 +52,9 @@ Every command has `--help`.
 
 - **The instruction file does not enforce anything.** `AGENTS.md` tells the assistant the rules; the proxy is what enforces redaction, routing and approval. The assistant can still ignore an instruction, forget to search the docs, or forget to record a decision, so check that state entries appear.
 - **Redaction cannot hide business logic.** It replaces names, hosts, emails, IP addresses, sys_ids, home-folder user names and secrets. The logic of your code, literal values (a cost-center code, a threshold), URL paths and JSON field names go through as they are. If the logic is the confidential part, keep the project local only. Redaction reduces risk; it does not guarantee that nothing confidential leaves. Secrets in a shape the patterns do not know (for example a short random password under a name that is not secret-like) can pass; use `scopecraft redact-preview` to check your own code.
+- **The assistant can edit files, including the project's settings.** The proxy blocks the cloud for a project whose settings or redaction profile got less strict since it started (`settings_weakened`, until you restart it), and every approval shows the project's redaction settings. Read the payload before you approve.
 - **Only text goes to the cloud.** A request with images, audio, video or files, or with a confidential name in a tool name, is refused, not sent.
-- **The proxy can only protect what goes through it.** The project's `opencode.json` makes the proxy OpenCode's only model provider, but a global OpenCode config with `provider.use` allow rules overrides it. `scopecraft doctor` checks what OpenCode really offers in the project. OpenCode itself also connects to opencode.ai on every run; that is not a model call through Scopecraft, and its purpose has not been identified.
+- **The proxy can only protect what goes through it.** The project's `opencode.json` makes the proxy OpenCode's only model provider, but a global OpenCode config with `provider.use` allow rules overrides it. `scopecraft doctor` checks what OpenCode really offers in the project. OpenCode itself also connects to opencode.ai on every run to download its model list; that is not a model call through Scopecraft, and two optional settings in `docs/setup.md` (end of step 11) stop it.
 - **The local model gets ServiceNow details wrong sometimes.** It invents methods less often with the docs, but not never. Review and test every script in a non-production instance.
 - **The docs are a snapshot.** ServiceNow republishes them about monthly; your vault changes only when you run `scopecraft vault sync`. The sync owns the release folders and overwrites hand edits there; put your own notes in `custom/`.
 - **The free cloud plan is small.** Groq's free plan allows about 30 requests and 8,000 tokens a minute and 200,000 tokens a day, roughly one agent request a minute. The proxy refuses a request that cannot fit before asking you to approve it. Its daily count starts again when the proxy restarts.
@@ -70,7 +71,7 @@ Every command has `--help`.
 | Docs vault, your notes, project mind maps | `~/Obsidian/ServiceNowVault/` (`<release>/`, `custom/`, `projects/`) |
 | Project settings, decision log, redaction map | `<project>/.scopecraft/` (git-ignored by default) |
 | OpenCode config and assistant instructions | `<project>/opencode.json`, `<project>/AGENTS.md` |
-| Cloud key | the macOS Keychain, exported only in the proxy's terminal |
+| Cloud key | the macOS Keychain; the proxy reads it at start, and macOS asks you each time (`cloud.apiKeyKeychainService`) |
 
 ## Documentation
 
@@ -80,4 +81,4 @@ Every command has `--help`.
 - [`docs/decisions.md`](docs/decisions.md): test results and design decisions, with evidence
 - [`config.example.yaml`](config.example.yaml): every global setting, with comments
 
-Developing Scopecraft itself: `make install`, then `make check` (lint, type check, tests).
+Developing Scopecraft itself: `make install` (the exact versions in `constraints.txt`), then `make check` (lint, type check, tests). `make lock` re-resolves the versions; run `make check` and `make audit` (known vulnerabilities, needs pipx and the network) after it.

@@ -679,3 +679,92 @@ def test_index_inside_the_vault_is_refused_before_any_work(
         run(config, clock)
     assert not (tmp_path / "vault").exists()
     assert not (tmp_path / "cache").exists()
+
+
+# --- clone growth (M9 step 8) -----------------------------------------------------------
+
+
+def _git_out(clone: Path, *args: str) -> str:
+    import subprocess
+
+    return subprocess.run(
+        ["git", "-C", str(clone), *args], capture_output=True, text=True, check=False
+    ).stdout
+
+
+def _has_object(clone: Path, sha: str) -> bool:
+    import subprocess
+
+    probe = subprocess.run(["git", "-C", str(clone), "cat-file", "-e", sha], check=False)
+    return probe.returncode == 0
+
+
+def test_an_upstream_change_leaves_only_the_new_commit_in_the_clone(
+    docs_repo: DocsRepo, tmp_path: Path, clock: Clock
+) -> None:
+    """Without the prune, every republish kept the previous commit's files in the clone
+    (about 90 MB each for the real docs)."""
+    config = make_config(tmp_path)
+    first = run(config, clock)
+    clone = tmp_path / "cache" / "brazil"
+    docs_repo.write("markdown/build/business-rules.md", "# Business rules\n\nRewritten.\n")
+    second_commit = docs_repo.commit("edit")
+    clock.tick()
+    vault_before_prune_check = snapshot(tmp_path / "vault" / "brazil")
+    summary = run(config, clock)
+    assert summary.commit == second_commit and summary.notices == []
+    assert not _has_object(clone, first.commit)  # the old commit is gone
+    assert _has_object(clone, second_commit)
+    assert (clone / ".git" / "shallow").read_text().split() == [second_commit]
+    assert _git_out(clone, "for-each-ref", "--format=%(refname)", "refs/remotes") == ""
+    assert _git_out(clone, "status", "--porcelain") == ""  # working tree intact
+    assert note(tmp_path / "vault", "build/business-rules.md").endswith("Rewritten.\n")
+    assert snapshot(tmp_path / "vault" / "brazil") != vault_before_prune_check
+    # A sync with nothing new does not prune (or rewrite) anything.
+    clock.tick()
+    again = run(config, clock)
+    assert again.commit == second_commit and _has_object(clone, second_commit)
+
+
+def test_a_failed_prune_is_a_notice_not_a_failed_sync(
+    docs_repo: DocsRepo, tmp_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scopecraft.vault.gitops import GitError
+
+    config = make_config(tmp_path)
+    run(config, clock)
+    docs_repo.write("markdown/build/business-rules.md", "# Business rules\n\nRewritten.\n")
+    docs_repo.commit("edit")
+
+    def broken(_clone: Path) -> None:
+        raise GitError("git gc failed (exit 128): disk full")
+
+    monkeypatch.setattr(sync_module, "prune_old_commits", broken)
+    clock.tick()
+    summary = run(config, clock)
+    assert summary.updated == 1
+    assert any("the docs clone kept its previous commit" in n for n in summary.notices)
+    assert note(tmp_path / "vault", "build/business-rules.md").endswith("Rewritten.\n")
+
+
+def test_a_clone_grown_by_an_earlier_version_is_pruned_on_the_next_sync(
+    docs_repo: DocsRepo, tmp_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Clones synced before M9 hold several commits; the next sync shrinks them even
+    when upstream has not changed."""
+    config = make_config(tmp_path)
+    first = run(config, clock)
+    docs_repo.write("markdown/build/business-rules.md", "# Business rules\n\nRewritten.\n")
+    docs_repo.commit("edit")
+    # Undo only this patch: monkeypatch.undo() would also undo the shared isolation
+    # (fake HOME, the docs URL routed to the fixture repo) and reach the real ones.
+    with monkeypatch.context() as patch:
+        patch.setattr(sync_module, "prune_old_commits", lambda _clone: None)  # old version
+        clock.tick()
+        run(config, clock)
+    clone = tmp_path / "cache" / "brazil"
+    assert _has_object(clone, first.commit)
+    clock.tick()
+    run(config, clock)  # no upstream change this time
+    assert not _has_object(clone, first.commit)
+    assert len((clone / ".git" / "shallow").read_text().split()) == 1

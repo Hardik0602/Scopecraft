@@ -13,7 +13,7 @@ dependencies = [
     "pydantic>=2.7,<3",
     "PyYAML>=6.0,<7",
     "httpx>=0.27,<1",
-    "fastapi>=0.110,<1",
+    "fastapi>=0.165,<1",  # tested version; the proxy needs `fastapi.telemetry` (M9)
     "uvicorn>=0.29,<1",
 ]
 

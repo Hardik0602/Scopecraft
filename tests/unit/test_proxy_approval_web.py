@@ -442,3 +442,15 @@ async def test_a_terminal_that_cannot_show_the_code_is_an_approval_error() -> No
     WebApprover(queue, base_url=BASE, notify=notes.append, out=Broken()).start()
     assert await queue.ask(_info()) == "error"
     assert queue.pending() == []
+
+
+async def test_page_shows_the_redaction_settings_escaped(setup: Setup) -> None:
+    """M9 threat review F2 (a)."""
+    task, p = await _pending(
+        setup, settings=("redaction: confidential project; profile /tmp/<odd>.yaml: 4 terms",)
+    )
+    async with setup.client() as c:
+        page = (await c.get(f"/approve/{p.id}")).text
+    assert "<dt>Settings</dt><dd>redaction: confidential project; profile /tmp/&lt;odd&gt;" in page
+    setup.queue.decide(p.id, False)
+    await task

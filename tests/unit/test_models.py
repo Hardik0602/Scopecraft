@@ -536,3 +536,23 @@ def test_allowed_cloud_models_rejected(models: list[str]) -> None:
 def test_token_estimate_factor_rejected(value: object) -> None:
     with pytest.raises(ValidationError):
         _global({"cloud": {"tokenEstimateFactor": value}})
+
+
+@pytest.mark.parametrize("value", ["groq", "acme.groq-key_2", ""])
+def test_api_key_keychain_service_accepts_names_and_empty(value: str) -> None:
+    assert _global({"cloud": {"apiKeyKeychainService": value}}).cloud.api_key_keychain_service == (
+        value
+    )
+
+
+@pytest.mark.parametrize("value", ["two words", "a" * 65, "-leading", "groq\nx"])
+def test_api_key_keychain_service_rejects_non_names(value: str) -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"cloud": {"apiKeyKeychainService": value}})
+    assert "cloud.apiKeyKeychainService" in _error_locs(exc)
+
+
+def test_literal_key_in_api_key_keychain_service_is_rejected() -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"cloud": {"apiKeyKeychainService": FAKE_GROQ_KEY}})
+    assert FAKE_GROQ_KEY not in str(exc.value)

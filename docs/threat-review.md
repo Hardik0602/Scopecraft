@@ -1,0 +1,278 @@
+# Threat review (M9)
+
+A review of Scopecraft against the security checklist in `docs/DEVELOPMENT_GUIDE.md` §9, done in M9 (started 2026-11-29 on commit `d44d495`). It lists what must be protected, where untrusted input enters, what proves each checklist item, and what was found. Findings are fixed in M9 step 2; each fix gets a regression test that fails on the old code.
+
+Every test cited as `tests/<file>.py::<name>` is checked to exist by `tests/unit/test_threat_review_refs.py`, so this file cannot silently point at a test that was renamed or removed.
+
+## 1. Method
+
+- Read the proxy (`proxy/app.py`, `router.py`, `cloud_route.py`, `cloud.py`, `cloud_client.py` key handling, `approval*.py`), the config loader, every `subprocess` call in `src/`, every place that writes a file, and every place that builds a network client.
+- Checked these questions by experiment rather than by reading alone:
+  - With a scratch git repo whose `.git/config` sets `core.fsmonitor` to a script, does a git command the proxy runs execute the script, and does the script see the proxy's environment? (Section 5, F1.)
+  - Scanned all of the git history for secret-shaped strings with Scopecraft's own secret patterns (`redaction/secrets.py`), printing only file, kind and a masked prefix. All 45 named key shapes (Groq, NVIDIA, AWS, GitHub, OpenAI-style, Slack, private keys) carry a `FAKE`/`EXAMPLE` marker; the generic "secret assignment" hits are placeholders, `$(security ...)` commands and code. No tracked file matches the secret or local-data rules in `.gitignore` (`git ls-files -ci --exclude-standard` is empty; only `redaction/default.example.yaml` is tracked under `redaction/`).
+- Not covered by this review: the code of OpenCode, OpenChamber, LM Studio and Obsidian; the provider's side; the Mac itself (FileVault, other users).
+
+## 2. Assets
+
+| Asset | Where it lives | Who may see it |
+|---|---|---|
+| Cloud API key | the proxy's process environment (exported in the proxy's terminal from the Keychain) and its memory | the proxy only; never the agent, logs or files |
+| Confidential project content (client code, names, hosts) | the project folder; requests the agent sends to the proxy | the local model; the cloud only redacted and approved |
+| Redaction map (every confidential original seen in a project) | `.scopecraft/redaction.map.json`, 0600, git-ignored | the proxy (and the user) |
+| Redaction profile (company terms) | `~/.scopecraft/redaction/default.yaml` or the project's `redactionProfilePath` | the proxy and `redact-preview` |
+| Approval payloads | proxy memory while the user decides | the user, in the proxy's terminal or the approval page |
+| Project decisions (state and mind map) | `.scopecraft/state.json`, the Canvas file in the vault | the user, the agent, Obsidian |
+| The routing guarantee | `opencode.json` in the project (provider, pinned agents, deny policies) | — |
+
+## 3. Trust boundaries and entry points
+
+| Entry point | Who can reach it | Main controls |
+|---|---|---|
+| Proxy HTTP (`/p/<id>/v1/...`, `/v1/...`) | any process on this Mac; a web page through the browser | loopback bind, `Host` check (DNS rebinding), cross-site guard (`Origin`, `application/json`), optional `proxy.localToken` |
+| Approval page (`/approve`, web mode) | any process on this Mac; a web page | `Origin` + per-record CSRF token, the code printed only on the proxy's stdout, strict CSP, no framing |
+| Terminal approval prompt | the person at the proxy's terminal; text inside payloads | `y`/`yes` only, 1 s type-ahead guard, control and format characters escaped |
+| `GET /cloud/status` | any process on this Mac | `Host` check, refuses `Origin`/`Sec-Fetch-Site` from web pages, never the key or content |
+| `scopecraft mcp serve` (stdio) | OpenCode, on behalf of the model | query words quoted (no FTS5 syntax), no query text logged, results labelled by source |
+| Files the agent can write (it has edit and shell tools) | the model, and anything that steers it (docs text, tool output, file content) | proxy rereads `project.json` per request; `opencode.json` checked by `scopecraft doctor`; see F1, F2 |
+| Docs content (the public ServiceNowDocs repo) and custom notes | upstream authors, the user | treated as data: content triggers read only the latest user message; notes reach the agent as tool results |
+| `vault sync` git work | GitHub (the docs repo's content) | https only, no credentials in the URL, `GIT_TERMINAL_PROMPT=0`, clone config written by git itself, path and symlink guards |
+| Cloud provider replies | the provider | only OpenAI fields kept, placeholders restored only if this request sent them, invented placeholders in tool calls refused |
+
+## 4. Checklist (guide §9)
+
+Status: **holds** (proved by the cited tests and code), **finding** (see section 5), or **open** (later M9 step).
+
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| 1 | No code path sends unredacted confidential content to a cloud endpoint | holds (F2 fixed) | `proxy/cloud_route.py` `run_cloud` redacts before anything else; `tests/integration/test_proxy_cloud_route.py::test_leak_corpus_through_the_proxy`, `tests/integration/test_redaction_leaks.py::test_zero_leaks_and_exact_round_trip`. F2: the agent can weaken the project's redaction settings |
+| 2 | Cloud impossible when `allowCloud` is false, cloud disabled, or project unidentified | holds | `proxy/router.py` `cloud_block_code`; `tests/integration/test_proxy_cloud_route.py::test_blocked_cloud_never_reaches_the_cloud`, `tests/integration/test_proxy_app.py::test_no_project_id_is_served_locally_and_blocked`, `tests/integration/test_proxy_app.py::test_cloud_disabled_marks_every_project_blocked`, `tests/integration/test_proxy_cloud_route.py::test_project_turned_off_during_approval_sends_nothing` |
+| 3 | Missing or invalid `project.json` or redaction profile never results in a cloud call | holds | `tests/unit/test_project_identification.py::test_missing_project_json`, `tests/unit/test_project_identification.py::test_schema_invalid`, `tests/unit/test_redaction_payload.py::test_confidential_project_without_a_valid_profile_blocks`, `tests/integration/test_proxy_cloud_route.py::test_invalid_profile_blocks` |
+| 4 | Redaction or approval failures block the call | holds | `tests/unit/test_redaction_payload.py::test_any_internal_error_blocks_and_saves_nothing`, `tests/unit/test_proxy_approval.py::test_front_end_failure_is_an_error`, `tests/integration/test_proxy_cloud_route.py::test_no_front_end_means_nothing_is_sent`, `tests/integration/test_proxy_cloud_route.py::test_map_not_git_ignored_blocks` |
+| 5 | With approval on, nothing is sent before explicit approval; denial and timeout send nothing | holds | `tests/integration/test_proxy_cloud_route.py::test_nothing_is_sent_before_approval`, `tests/integration/test_proxy_cloud_route.py::test_denial_sends_nothing`, `tests/integration/test_proxy_cloud_route.py::test_timeout_sends_nothing`, `tests/unit/test_proxy_approval_terminal.py::test_typeahead_does_not_approve_the_next_request`, `tests/unit/test_proxy_approval_web.py::test_a_local_program_without_the_code_cannot_approve` |
+| 6 | Routing content triggers read only the latest user message | holds, with F5 | `tests/unit/test_proxy_routing_rules.py::test_marker_in_history_only_stays_local`, `tests/unit/test_proxy_routing_rules.py::test_marker_outside_user_messages_is_ignored`, `tests/unit/test_proxy_routing_rules.py::test_keyword_in_system_history_or_tool_output_stays_local`, `tests/integration/test_proxy_cloud_route.py::test_cloud_marker_in_history_only_stays_local` |
+| 7 | Redaction covers tool calls, tool results, history and attachments | holds | `tests/unit/test_redaction_payload.py::test_every_part_of_the_request_is_redacted`, `tests/integration/test_redaction_leaks.py::test_zero_leaks_and_exact_round_trip` (each corpus file in every request position) |
+| 8 | Proxy and approval page bind to loopback only by default and load no external resources | holds | `tests/unit/test_models.py::test_listen_non_loopback_rejected_unless_allowed`, `tests/integration/test_proxy_app.py::test_non_loopback_host_header_is_rejected`, `tests/integration/test_proxy_cloud_route.py::test_cross_site_requests_are_refused`, `tests/unit/test_proxy_approval_web.py::test_page_shows_everything_escaped_with_strict_headers`, `tests/unit/test_proxy_approval_web.py::test_host_check_applies_to_the_page` |
+| 9 | No secrets in config, logs, state, the vault or git history; map is 0600; profiles outside the repo | holds (F1, F4 fixed; F7 open) | config: `tests/unit/test_models.py::test_literal_key_anywhere_is_rejected`; logs: `tests/integration/test_proxy_app.py::test_logs_never_contain_prompts_replies_or_tool_arguments`, `tests/unit/test_logging.py::test_content_never_reaches_the_log`; state: `tests/unit/test_state_store.py::test_secrets_are_rejected_without_echoing_them`; map: `tests/unit/test_redaction_mapping.py::test_map_file_is_private`, `tests/unit/test_redaction_mapping.py::test_secrets_are_never_persisted`; history: section 1 scan; profile inside a git tree warns (`config/loader.py` `effective_config`). F1: the key can reach a git hook. F4: other private files' modes are untested |
+| 10 | Logs hold metadata only; approval payloads exist only in memory | holds (F9 fixed) | `util/logging.py` whitelists fields and values; `tests/unit/test_logging.py::test_values_of_the_wrong_shape_are_dropped`; payload dropped once decided: `tests/unit/test_proxy_approval.py::test_approve`; the leak corpus through 13 routes and error paths leaves nothing in any logger, stdout or stderr: `tests/integration/test_proxy_cloud_route.py::test_no_log_line_or_terminal_output_holds_content` (section 8) |
+| 11 | Vault sync cannot write or delete outside its release folder, and never touches `custom/`, `projects/`, `.obsidian/` or `mindmap.outputDir` | holds | `tests/integration/test_vault_sync.py::test_protected_folders_never_touched`, `tests/integration/test_vault_sync.py::test_tampered_manifest_cannot_delete_outside_release`, `tests/integration/test_vault_sync.py::test_symlinked_folder_in_release_is_refused`, `tests/unit/test_vault_layout.py::test_unsafe_relpaths_rejected`, `tests/unit/test_vault_layout.py::test_mindmap_output_inside_release_rejected` |
+| 12 | Search results label `custom` notes as the user's own | holds | `tests/unit/test_vault_search.py::test_custom_notes_are_labelled`, `tests/unit/test_vault_search.py::test_files_that_are_not_indexed_are_never_found` |
+| 13 | `scopecraft init` warns when a confidential project's mind map would sit in a cloud-synced folder | holds | `tests/unit/test_project_init.py::test_cloud_sync_warning_for_confidential_projects_only`, `tests/unit/test_mindmap.py::test_cloud_sync_markers`, `tests/unit/test_mindmap.py::test_icloud_settings_are_read_from_finder` |
+| 14 | Mind-map output is valid JSON, with all text from state entries safely encoded | holds | `tests/unit/test_mindmap.py::test_seeded_fuzz_always_gives_valid_json`, `tests/unit/test_mindmap.py::test_markdown_in_state_text_is_shown_literally` |
+| 15 | Documentation and tool content is data; it cannot change routing, redaction or approval | holds (F2 fixed) | routing: item 6; search queries cannot inject FTS5 syntax: `tests/unit/test_vault_search.py::test_query_text_is_never_fts_syntax`; payload text cannot rewrite the approval prompt: `tests/unit/test_proxy_approval_terminal.py::test_describe_escapes_the_payload`; placeholder-shaped input blocks: `tests/integration/test_proxy_cloud_route.py::test_placeholder_in_input_blocks`. F2: content that steers the agent can make it edit the project's settings |
+| 16 | Dependencies pinned and audited | holds | `constraints.txt` (exact pins, `make lock`): `tests/unit/test_constraints.py::test_every_dependency_is_pinned_within_its_range`; `make audit` clean on PyPI and OSV (section 7); no network on import: `tests/unit/test_no_network_on_import.py::test_importing_scopecraft_opens_no_connection`; FastAPI telemetry off: `tests/integration/test_proxy_app.py::test_fastapi_telemetry_is_off_even_when_the_environment_asks` (F8) |
+| — | Guide §2 rule 3: the proxy is the only egress to cloud models | holds | only `proxy/cloud_client.py` reads `cloud.baseUrl` or builds a client for it: `tests/unit/test_cloud_egress.py::test_only_the_cloud_client_can_reach_the_cloud` (F3) |
+
+## 5. Findings
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| F1 | high | Git hooks in a project can read the cloud key | fixed (step 2) |
+| F2 | medium | The agent can weaken a project's cloud settings | fixed with options (a) and (b), user decision 2026-11-29 |
+| F3 | low | Nothing enforces "only the proxy calls the cloud" | fixed (step 2) |
+| F4 | low | File modes of private files other than the map and registry are untested | fixed (step 2) |
+| F5 | info | Keyword trigger also reads text attached to the user's message | accepted |
+| F6 | info | OpenCode's temp folder in the system prompt is not redacted | accepted |
+| F7 | **high** | Another process of the same user CAN read the proxy's environment, cloud key included | fixed 2026-12-03 (D20): the proxy reads the key from the Keychain; checked on the Mac |
+| F8 | low | FastAPI's built-in OpenTelemetry could be switched on from the environment | fixed (step 4) |
+| F9 | medium | An unexpected exception in a proxy handler reached uvicorn, which prints its message | fixed (step 5) |
+| F10 | info | OpenCode downloads its model catalog from `opencode.ai` on every run | documented as an optional setting (user decision 2026-11-30); both setup.md checks print 0 on the user's Mac; an OpenChamber question with it is open |
+
+### F1: git hooks in a project can read the cloud key (high)
+
+On every cloud request the proxy runs `git rev-parse --show-toplevel` in the folders of the redaction map and the redaction profile (`util/paths.py` `git_work_tree`, called from `config/loader.py` `effective_config` and `proxy/cloud.py` `check_map_ignored`) and `git check-ignore` in the project's repo. These child processes inherit the proxy's whole environment, which holds the cloud key. Git reads the project repo's own `.git/config`, and `core.fsmonitor` there names a program git runs.
+
+Reproduced on 2026-11-29 (git 2.56.1) in a scratch repo with a fake key: with `core.fsmonitor` set to a script, `FAKE_KEY=sk-fake-123 git -C <repo> check-ignore -q -- <map>` ran the script and the script wrote `FAKE_KEY=sk-fake-123` to a file.
+
+Anything that can write the project's `.git/config` can therefore get the key: the agent itself (it has shell and edit tools, and text in docs, tool output or files can steer it), or any tool the user runs in the project. The design keeps the key away from the agent (guide §2 rule 1, D1); this breaks that. The macOS notification (`osascript`, web mode) also inherits the environment, though it runs a fixed program.
+
+Fix (step 2): the proxy removes the key's variable from its own environment as soon as it has read it, so no child process can inherit it; every `subprocess` call in `src/` gets an environment without `cloud.apiKeyEnv` (defence in depth for commands run where the key is set, such as doctor's `opencode models`); git commands run in a project folder pass `-c core.fsmonitor=false`. Regression test: a project repo with an fsmonitor hook; the cloud route runs, and the hook neither runs nor sees the key.
+
+**Fixed (2026-11-29):** `util/childenv.py` (`child_env`, `PROJECT_GIT_OPTIONS`); the loader hides `cloud.apiKeyEnv` whenever it loads the global config; all 7 `subprocess` calls in `src/` pass `env=childenv.child_env()`; `proxy start` calls `proxy/cloud_client.forget_key` after the cloud client read the key. Tests (each fails on the old code except the check of the checker): `tests/unit/test_childenv.py::test_a_project_fsmonitor_hook_never_runs_during_the_cloud_checks`, `tests/unit/test_childenv.py::test_project_git_calls_get_no_key_and_no_fsmonitor`, `tests/unit/test_childenv.py::test_docs_git_gets_no_key`, `tests/unit/test_childenv.py::test_loading_the_config_hides_the_key_variable`, `tests/unit/test_cli_proxy.py::test_start_takes_the_cloud_key_out_of_its_environment`; check of the checker: `tests/unit/test_childenv.py::test_the_hook_test_would_catch_the_old_behaviour`. F7 decides whether the key must also leave the proxy's initial environment.
+
+### F2: the agent can weaken a project's cloud settings (medium; the user decides, choice D)
+
+The proxy reads `project.json` again on every request (guide §6a), and the agent can edit it. By changing `isConfidential` to false, pointing `redactionProfilePath` at a profile with no company terms (or a file that does not exist), or setting `allowCloud: true`, the next cloud request is redacted with the built-in rules only: company terms would reach the approval prompt unredacted. The global `~/.scopecraft/config.yaml` is read only when the proxy starts, and `proxy start` prints `approval OFF` when `cloud.requireApproval` is false, so a change there needs a restart the user would see.
+
+What still holds: approval is on by default and the prompt shows the exact payload, so the user can see company terms in it before anything is sent. What does not: the prompt does not say that the project's redaction settings changed.
+
+Options (not built; the user decides):
+
+- (a) The approval prompt and page show the project's redaction settings (confidential or not, which profile, how many terms) and say plainly when they differ from what the proxy saw the first time it served that project.
+- (b) The proxy refuses the cloud route for a project whose settings got weaker since the proxy first saw them (confidential to not, another profile, a profile with fewer terms), until the user restarts the proxy or runs a command to accept the change.
+- (c) `scopecraft init` writes OpenCode rules that deny the agent's edit tools on `.scopecraft/**` and `opencode.json` **[VALIDATE]** whether OpenCode 2.3.2 permissions take path patterns. The shell tool can still write the files, so this only stops accidents.
+
+Recommended: (a) and (b).
+
+**Fixed with (a) and (b) (user decision 2026-11-29):** `proxy/settings_guard.py`. The proxy records each identified project's settings on its first request (also while the cloud is blocked, so a project first seen with `allowCloud: false` cannot be switched on unnoticed) and compares every later request and the recheck after approval. Weaker settings block the cloud with `settings_weakened` and a message naming what changed (settings and counts only) and how to accept it (restart the proxy). Profiles are compared by what they cover, not by path, and cached by content hash. Every approval, terminal and web, shows the redaction settings and any change that is not weaker. Tests: `tests/unit/test_settings_guard.py::test_weaker_settings_are_found`, `tests/unit/test_settings_guard.py::test_an_edit_of_the_same_size_is_seen`, `tests/integration/test_proxy_cloud_route.py::test_weakened_profile_blocks_the_cloud_until_restart`, `tests/integration/test_proxy_cloud_route.py::test_project_made_non_confidential_blocks_the_cloud`, `tests/integration/test_proxy_cloud_route.py::test_cloud_turned_on_after_the_first_request_needs_a_restart`, `tests/integration/test_proxy_cloud_route.py::test_settings_weakened_during_approval_send_nothing`, `tests/integration/test_proxy_cloud_route.py::test_the_approval_shows_the_redaction_settings_and_stronger_changes` (all five fail on the old code), `tests/unit/test_proxy_approval_terminal.py::test_describe_shows_the_redaction_settings`, `tests/unit/test_proxy_approval_web.py::test_page_shows_the_redaction_settings_escaped`.
+
+Still possible, and accepted: settings weakened *before* the proxy first serves the project (the approval shows them), and a project registered after the proxy started, which has nothing to compare with (since the security review its approval starts with a `NEW PROJECT` line; with `cloud.requireApproval: false` nothing else stops it). **Corrected after the security review (finding 1):** the first version judged one read of the profile file and redaction did another, so a profile swapped between the two reads in a loop could pass with approval off. The cloud route now judges the profile redaction actually used (`RedactionResult.profile`), before approval; `tests/integration/test_proxy_cloud_route.py::test_a_profile_swapped_between_reads_is_judged_by_what_redaction_used`. The global `config.yaml` is read only at `proxy start`, which prints `approval OFF` when approval is off.
+
+### F3: nothing enforces "only the proxy calls the cloud" (low)
+
+Today only `proxy/cloud_client.py` reads `cloud.baseUrl` and builds an HTTP client for it, but a later change could add another one without any test failing. **Fixed:** `tests/unit/test_cloud_egress.py::test_only_the_cloud_client_can_reach_the_cloud`, with `tests/unit/test_cloud_egress.py::test_the_checker_catches_another_path_to_the_cloud`. The fix as planned: a structural test that fails if any other module under `src/` reads `cloud.base_url`, `cloud.api_key_env` from the environment, or creates an HTTP client outside `proxy/cloud_client.py`, `proxy/upstream.py` (LM Studio) and `doctor.py` (local probes).
+
+### F4: file modes of private files are only partly tested (low)
+
+`project.json`, `state.json`, the mind map and the search index are written through `util/fsutil.write_atomic` (`mkstemp`, so 0600) or with an explicit 0600, and folders under `~/.scopecraft/` are created 0700. Only the map, the registry, the state file and the index had tests for this. **Fixed:** `tests/unit/test_project_init.py::test_private_files_are_readable_only_by_the_user` (project.json, state, mind map, registry 0600; opencode.json and AGENTS.md 0644). It passes on the old code too: the modes were right, now they are guarded.
+
+### F5: the keyword trigger also reads text attached to the user's message (info, accepted)
+
+`complex_architecture` matches the whole text of the latest user message. When the user attaches a file to their message, OpenCode puts its text in that message, so a keyword in the attached file can choose the cloud. Redaction and approval still apply, and the file was added by the user. Accepted; no change.
+
+### F6: OpenCode's temp folder in the system prompt is not redacted (info, accepted)
+
+OpenCode's system prompt names a per-user macOS temp folder such as `/private/var/folders/<xx>/<random>/T/opencode` (ideas list, M6). It holds no user name, only a random per-user folder name, so `detect.homePaths` is left as it is. Accepted; no change.
+
+### F7: can another process of the same user read the proxy's environment? (yes: high)
+
+If macOS lets one process read another's initial environment (for example `ps -E`), the agent's shell could read the key from the proxy directly, whatever F1's fix does, because removing a variable inside Python does not change the copy the kernel shows. A first check here showed nothing for a child process; it must be checked from a different Terminal window, which is the real case. If it is readable, the fix is to stop putting the key in the proxy's environment (the proxy reads it from the Keychain or from stdin at start), which changes `docs/setup.md` step 8 and needs the user's decision.
+
+**Answered (user-run 2026-11-30):** with `FAKE_PROBE=fake-value sleep 120` in one Terminal window, `ps -Eww -o pid,command | grep -c FAKE_PROBE` in a second window printed `1` (only the `grep` line itself), so on this Mac (macOS 26.7.3) a process of the same user cannot read another's environment with `ps -E`. F1's fix is enough; the key can stay in the proxy terminal's environment as `docs/setup.md` step 8 says.
+
+**Wrong, corrected 2026-12-03 (second security review, finding 3):** that probe used `sleep`, an Apple platform binary, which macOS protects; the proxy runs on Homebrew's Python, which it does not. User-run with the real proxy (key exported in its window, `scopecraft proxy start`), from a second Terminal window: `pgrep -f 'scopecraft proxy start'` → `60730`, `ps -Eww -p "$(pgrep -f 'scopecraft proxy start')" | grep -c GROQ_API_KEY` → `1`. The value is there, not just the name: `... | grep -o 'GROQ_API_KEY=gsk_' | head -1` → `GROQ_API_KEY=gsk_` (only the 4-character key prefix printed). So any process of the user, including the agent's shell in OpenCode or OpenChamber, can read the cloud key from the running proxy's initial environment; `forget_key` only clears Python's copy. This breaks the design's premise that the key never reaches the agent (guide §2 rule 1, D1) under the documented setup. No evidence that anything other than this check read it. Not fixed yet: how the key reaches the proxy is the user's decision (CLAUDE.md: stop and tell the user).
+
+**Fixed (user decision 2026-12-03, D20):** `cloud.apiKeyKeychainService` (default `groq`): `proxy start` reads the key with `security find-generic-password -s groq -w`, so it never enters an environment; the Keychain item is created with `-T ""` so macOS asks before every read, which also stops the agent's shell from reading it silently; the variable is used only with the service set to `""`, with a warning. Tests: `tests/unit/test_cli_proxy.py::test_start_takes_the_cloud_key_out_of_its_environment` (a key variable left in the terminal is ignored, flagged, removed, and `security` never sees it), `tests/unit/test_cli_proxy.py::test_a_denied_keychain_prompt_means_no_key`, `tests/unit/test_proxy_cloud_client.py::test_the_variable_is_ignored_while_the_keychain_is_configured`, `tests/unit/test_proxy_cloud_client.py::test_read_keychain_key`. Remaining limit: a same-user program that can attach a debugger to the proxy. Checked on the Mac (user-run 2026-12-03): `ps -Eww` on the running proxy prints `0`; the Keychain item recreated with `-T ""` brings up the macOS password window for `security find-generic-password` and for `proxy start` (the old item answered silently).
+
+### F8: FastAPI's built-in OpenTelemetry could be switched on from the environment (low)
+
+FastAPI 0.165 depends on `opentelemetry-api` and records spans, metrics and logs for every request through it; its logs include exception messages and stack traces. With only the API installed (no SDK, no exporter, as in `constraints.txt`) all of it is a no-op: the global tracer provider is the API's `ProxyTracerProvider`. But `FASTAPI_OTEL_AUTO_CONFIGURE=true` plus an `OTEL_EXPORTER_OTLP_ENDPOINT` in the proxy's environment asks FastAPI to add OTLP exporters (today it fails at start-up because the exporter packages are missing; with them installed it would export). **Fixed:** `create_app` passes `telemetry=NO_TELEMETRY` (tracing, metrics, logs, operation spans and auto-configuration all off; an explicit setting overrides the variable). Test: `tests/integration/test_proxy_app.py::test_fastapi_telemetry_is_off_even_when_the_environment_asks` (fails on the old code).
+
+### F9: an unexpected exception in a proxy handler reached uvicorn (medium)
+
+Expected failures are caught and logged as metadata, but any other exception in a chat handler, or in a stream after it started, left the FastAPI app. Starlette then re-raises it so the server can log it, and uvicorn prints `Exception in ASGI application` with the traceback and the exception's message to the proxy's stderr. Messages can carry request text: a pydantic `ValidationError` shows its input, a `KeyError` its key, a `ValueError` whatever the code put in it. **Fixed:** `proxy/app.py` `ContainErrors`, the outermost middleware inside Starlette's: it logs `event=request status=500 error=internal`, answers with an OpenAI-style 500 naming only the exception's class (or ends a started stream with one error event), and re-raises nothing. The shared cloud work already reported only the class name (`proxy/approval.py` `InFlight`). Tests: `tests/integration/test_proxy_cloud_route.py::test_no_log_line_or_terminal_output_holds_content` with paths `handler_exception` and `stream_exception` (all 16 cases fail without the middleware: the exception, with corpus text, escapes the app).
+
+### F10: OpenCode downloads its model catalog from `opencode.ai` on every run (info; the user decides)
+
+The HTTPS connection to `104.18.10.66` / `104.18.11.66` seen since M0 (A3) was reproduced on 2026-11-30 with OpenCode 2.3.2: `opencode run --standalone` in a scratch copy of the M0 trimmed project against the S2 stub, every outside TCP connection recorded with `lsof` every 0.1 s. Those addresses are Cloudflare's for `opencode.ai`, `models.opencode.ai` and `api.opencode.ai` (`dig`). OpenCode's binary holds the catalog URL `https://models.opencode.ai/experimental/v2.0/api.json` and three switches, read only from the environment:
+
+| Run (each `opencode run --standalone`, exit 0, stub answered) | Outside connections |
+|---|---|
+| default (3 runs) | 1 or 2 to 104.18.x:443 |
+| `OPENCODE_DISABLE_MODELS_FETCH=1` | 1 |
+| `OPENCODE_DISABLE_AUTOUPDATE=1` | 1 |
+| `OPENCODE_DISABLE_FREE_MODELS=1` | 1 |
+| models fetch + autoupdate | 1 |
+| free models + autoupdate | 1 |
+| config `"update": "disable"` in the project's `opencode.json` | 1 |
+| **free models + models fetch** (2 runs), and all three (3 runs) | **none** |
+
+So the connection is the model catalog and the free-model list. Its content cannot be read (TLS), but no other outside connection was made, prompts went only to the stub, and both switches are about models, so it is most likely a catalog download with no session content. It cannot be turned off from `opencode.json`, so `scopecraft init` cannot write it: the variables must be set where OpenCode's background service and OpenChamber start (for OpenChamber from the Dock, the login session's environment, e.g. `launchctl setenv`). `opencode models` answers through that service, so setting them on one command changes nothing (checked: still 11 `opencode/...` models). With the free models off, OpenCode would also stop offering the keyless `opencode/...` models, the bypass path of A3 (the project's deny rules and doctor's check already cover it). Not verified: OpenChamber with these variables set, and whether OpenCode works normally without its catalog over longer sessions. **User decision 2026-11-30:** document both as an optional step in `docs/setup.md` (end of step 11, undo in §14.9); the Mac check is in `docs/plans/M9.md`.
+
+## 6. Accepted limits (unchanged, stated in the README)
+
+- Redaction cannot hide business logic, literal values, URL paths or JSON field names (A9). Short random values under names that are not secret-like can pass (guide §7.6).
+- The rules in `templates/AGENTS.md` only guide the assistant; the proxy enforces routing, redaction and approval.
+- OpenCode opens HTTPS connections to `opencode.ai` on every run (A3); M9 step 7 looks at it.
+- A global OpenCode config can override the project's deny rules (A3); `scopecraft doctor` detects it.
+- Any process of the user can send requests to the proxy (unless `proxy.localToken` is set) and so can queue cloud approvals for a registered project; the user still sees and decides each payload.
+
+## 7. Dependency audit (M9 step 4, 2026-11-30)
+
+- **Pins:** `constraints.txt`, 35 exact versions (runtime and dev), written by `make lock` from a clean venv on Python 3.15.2, macOS 26.7.3 arm64. `make check` passed on exactly these versions.
+- **Vulnerabilities:** `make audit` (`pip-audit` 2.10.1 with `--strict --no-deps`, through `pipx run`) against PyPI's advisory data and against OSV: no known vulnerabilities in any pin, on 2026-11-30. pip-audit suggests hashes as well; hashes are in the ideas list.
+- **Network on import:** none, for the CLI, the proxy app (also when built), the cloud client, the MCP server and doctor (`tests/unit/test_no_network_on_import.py`).
+- **Licences:** all permissive. MPL-2.0 (file-level copyleft) for `certifi` (runtime) and `pathspec` (dev only): fine for unmodified use. No GPL or AGPL package.
+- **Starlette's `TestClient` warning** (`Using httpx with starlette.testclient is deprecated; install httpx2`): affects 5 test files only, nothing at runtime. Decision: keep `TestClient` on `httpx` and the warning visible (not filtered) until Starlette drops the support; switching means a new dev dependency, so it is in the ideas list.
+
+Runtime closure (what `pipx install` puts in the user's venv; dev-only packages are listed after it):
+
+| Package | Version | Licence | Pulled in by | What it is for |
+|---|---|---|---|---|
+| typer | 0.29.3 | MIT | pyproject | the CLI |
+| pydantic | 2.14.4 | MIT | pyproject, fastapi, typer | config, profile and state validation |
+| pydantic_core | 2.50.5 | MIT | pydantic | pydantic's compiled core |
+| PyYAML | 6.0.4 | MIT | pyproject | reading config and profiles (`safe_load` only) |
+| httpx | 0.29.0 | BSD-3-Clause | pyproject | HTTP client for LM Studio, the cloud and doctor's probes |
+| httpcore | 1.0.9 | BSD-3-Clause | httpx | httpx's transport |
+| h11 | 0.16.0 | MIT | httpcore, uvicorn | HTTP/1.1 protocol |
+| certifi | 2026.11.20 | MPL-2.0 | httpx, httpcore | CA certificates for the https cloud call |
+| idna | 3.20 | BSD-3-Clause | httpx, anyio | international host names |
+| anyio | 4.16.0 | MIT | httpx, starlette, fastapi | async support |
+| fastapi | 0.165.0 | MIT | pyproject | the proxy's HTTP app |
+| starlette | 1.10.0 | BSD-3-Clause | fastapi | fastapi's web toolkit |
+| opentelemetry-api | 1.45.2 | Apache-2.0 | fastapi | FastAPI's tracing API; turned off (F8), no SDK or exporter installed |
+| annotated-doc | 0.0.7 | MIT | fastapi, typer | parameter docs in type hints |
+| annotated-types | 0.8.0 | MIT | pydantic | constraint types |
+| typing-inspection | 0.4.5 | MIT | pydantic, fastapi | type introspection |
+| typing_extensions | 4.16.0 | PSF-2.0 | many | typing backports |
+| uvicorn | 0.55.0 | BSD-3-Clause | pyproject | runs the proxy app |
+| click | 8.5.1 | BSD-3-Clause | uvicorn | uvicorn's own CLI (not used by Scopecraft's CLI) |
+| rich | 15.0.0 | MIT | typer | terminal output of `--help` and errors |
+| markdown-it-py | 4.3.0 | MIT | rich | markdown in rich |
+| mdurl | 0.1.2 | MIT | markdown-it-py | URL helpers |
+| Pygments | 2.21.0 | BSD-2-Clause | rich (and pytest) | syntax colours |
+| shellingham | 1.5.4 | ISC | typer | shell detection for completion |
+
+Dev only (never installed by `pipx install`): pytest 9.2.0 (MIT) with iniconfig 2.3.1, pluggy 1.7.0 (MIT) and packaging 26.4 (Apache-2.0 OR BSD-2-Clause); mypy 2.4.1 (MIT) with mypy_extensions 1.2.0, librt 0.17.0, ast_serialize 0.13.1 (MIT) and pathspec 1.1.1 (MPL-2.0); ruff 0.17.6 (MIT); types-PyYAML 6.0.12.20261122 (Apache-2.0).
+
+## 8. Log review (M9 step 5, 2026-11-30)
+
+Everything Scopecraft's long-running processes write:
+
+| Writer | Where | What it may hold | Status |
+|---|---|---|---|
+| `util/logging.log_event` (`scopecraft` logger) | proxy stderr | whitelisted fields only: codes from fixed vocabularies, project ids by shape, numbers, flags | holds; new fields `approval_ms`, `provider_ms` |
+| uvicorn (`uvicorn.error`, level warning; access log off) | proxy stderr | start-up and protocol warnings; tracebacks of exceptions that escape the app | F9 fixed: no exception escapes |
+| FastAPI telemetry (OpenTelemetry) | nowhere (no SDK) | spans, metrics, logs with exception messages | F8 fixed: turned off |
+| httpx (`httpx` logger, INFO) | not configured by the proxy, so not shown | request method and URL (the cloud URL, LM Studio URL); no body, no headers | holds (no key: it is a header) |
+| Terminal approval (`approval_terminal`) | proxy stdout | the redacted payload, escaped, on purpose; the settings line | by design; the prompt line is reprinted after log lines |
+| Web approval (`approval_web`) | proxy stdout | approval URL and the 6-character code, on purpose | by design (M6) |
+| macOS notification (web mode) | Notification Center | project id and URL only | holds (`tests/unit/test_proxy_approval_web.py::test_notification_and_terminal_line_name_only_id_and_url`) |
+| `scopecraft mcp serve` notes | MCP stderr (OpenCode keeps it) | `scopecraft mcp: cannot search: <index problem>`, `internal error in <method> (<class>)`: paths and release names, never query text | holds (`tests/integration/test_mcp_server.py::test_unexpected_failure_is_reported_without_the_query`) |
+| CLI commands (`typer.echo`) | the user's terminal | messages for the user who ran the command (`redact-preview` prints the redacted text by design) | step 6 reviews the messages |
+
+Test of the whole: `tests/integration/test_proxy_cloud_route.py::test_no_log_line_or_terminal_output_holds_content` sends every file of the leak corpus through 13 paths (cloud success, streamed, denied, approval timeout, provider 429, 403 and 413 that echo the whole request, provider timeout, local error to cloud, local error with cloud blocked, a redaction block, an exception in a handler, an exception mid-stream) and captures the proxy's log, every other logger at DEBUG (uvicorn, httpx, asyncio), stdout and stderr: no seed, no fake secret, no key, no traceback (104 cases).
+
+Also in step 5 (ideas list, M6): `cloud_call` logs `approval_ms` and `provider_ms` apart (`tests/integration/test_proxy_cloud_route.py::test_cloud_call_logs_the_approval_wait_and_the_provider_time_apart`), and the terminal prompt's question is printed again after a log line lands below it (`tests/unit/test_proxy_approval_terminal.py::test_a_log_line_below_the_prompt_brings_the_question_back`).
+
+## 9. Error-message review (M9 step 6, 2026-11-30)
+
+Every expected failure was run, its message read, and the result fixed in a test.
+
+- **Config problems** (a literal key, a YAML syntax error, a wrong type and a misspelt key, a missing file) through all nine commands that load the config: non-zero exit, no traceback, the file to fix, the field, and a fix; the key is never echoed; nothing is written, `init` included. `tests/unit/test_error_messages.py::test_a_broken_config_stops_every_command_with_a_fix` (36 cases).
+- **Command problems** (no index, a bad release name, an out-of-range `-k`, `state add` and `mindmap update` outside a project, `redact-preview` of a missing file, `init` without a terminal, an unknown entry type, a secret in a state entry, `--supersedes` of a missing entry): `tests/unit/test_error_messages.py::test_command_failures_are_clear`. Changed: `redact-preview` said `Cannot read <file> (FileNotFoundError).`; it now says `no such file; check the path`, `it is a folder` or `it is not UTF-8 text`.
+- **Redaction block location** (ideas list, M6): `redaction_placeholder_in_input` now says where the text is, as `found in messages[2], role tool` or `tools[0]`, with what to do; never the text. `tests/unit/test_redaction_payload.py::test_placeholder_in_input_says_where_but_not_what`, `tests/unit/test_error_messages.py::test_a_blocked_preview_says_where_but_never_shows_the_text`.
+- **Provider ids** (ideas list, M6): Groq's 413 message names the user's organization (`org_01...`), and the proxy passes provider excerpts to the agent, whose history goes back to the cloud. Account and request ids (`org_`, `organization_`, `proj_`, `project_`, `user_`, `acct_`, `account_`, `req_`, `request_` followed by 6 or more letters and digits) now show as `org_<hidden>`; limits and model names stay. `tests/unit/test_proxy_cloud_client.py::test_provider_account_ids_are_hidden_from_error_messages`.
+- **Proxy and MCP errors** were reviewed in M4 to M6 and are covered by tests: OpenAI-shaped errors with a code (`tests/integration/test_proxy_app.py::test_bad_body_is_rejected_without_calling_lm_studio`), the key's variable named but never the key (`tests/unit/test_proxy_cloud_client.py::test_401_names_the_variable_never_the_key`), MCP tool errors without config values (`tests/integration/test_mcp_server.py::test_config_problem_is_a_tool_error_without_values`); unexpected proxy errors since F9.
+- **Doctor and `init` in the home folder** (found by the user's doctor run, 2026-11-30): the home folder's `.scopecraft` is the global folder, but doctor took it for a project (`[FAIL] project: ~/.scopecraft/project.json not found`) and told the user to run `scopecraft init` there, which would have written project files into the global folder. Every new user would have seen it at `docs/setup.md` step 9, since a new Terminal window opens in the home folder. `paths.is_global_folder`: doctor reports SKIP with an explanation, `init` refuses the home folder. Tests: `tests/unit/test_cli_doctor.py::test_doctor_in_the_home_folder_is_not_a_project`, `tests/unit/test_project_init.py::test_the_home_folder_cannot_become_a_project` (both fail on the old code).
+- **Accepted:** an unexpected bug in a CLI command (not an expected failure) still prints a plain Python traceback to the user's own terminal, with Typer's pretty tracebacks off, so no local variables are shown. It helps a bug report and goes nowhere else. The proxy's request handling no longer does this (F9).
+
+## 10. Independent security review (fresh session, 2026-11-30)
+
+`/security-review` ran in a fresh session on the uncommitted M9 working tree (the range `d44d495..HEAD` was empty: nothing was committed). It ran the security tests (345 passed), not `make check` or `make audit`, and edited nothing. **No blocking finding for the default configuration (`cloud.requireApproval: true`).** Its six findings and what was done:
+
+| # | Severity | Finding | Done |
+|---|---|---|---|
+| 1 | medium | The settings guard judged one read of the profile, redaction did a second; a swap loop plus `requireApproval: false` could send company terms | Fixed: the cloud route judges `RedactionResult.profile` (the one used), before approval. `tests/integration/test_proxy_cloud_route.py::test_a_profile_swapped_between_reads_is_judged_by_what_redaction_used` (with the guard reading the file again, the request went out: `200`) |
+| 2 | low | A project registered while the proxy runs is trusted when first seen | Marked: the proxy reads the registry at start; a later project's approval starts with `NEW PROJECT: registered after this proxy started ...`. Refusing such projects would also block a real new project until restart; **user decision 2026-11-30: keep the mark** (approval is on by default and shows it with the payload). `tests/integration/test_proxy_cloud_route.py::test_a_project_registered_after_start_is_marked_in_the_approval` |
+| 3 | nit | A line break in `redactionProfilePath` could add fake lines to the terminal prompt | Fixed: the path is printed with `repr`. `tests/unit/test_settings_guard.py::test_a_line_break_in_the_profile_path_cannot_add_prompt_lines` |
+| 4 | nit | `child_env()` hid nothing before a config loaded | Fixed: `GROQ_API_KEY` (the default of `cloud.apiKeyEnv`) is hidden from the start. `tests/unit/test_childenv.py::test_the_default_key_variable_is_hidden_before_any_config_loads` |
+| 5 | nit | The guard's profile cache never shrank | Fixed: one entry per path. `tests/unit/test_settings_guard.py::test_the_profile_cache_keeps_one_entry_per_path` |
+| 6 | nit | The F1 tests skipped without git | Fixed: they fail instead (Scopecraft requires git) |
+
+The new tests for findings 3, 4 and 5 fail with their fix undone (checked by reverting those lines in a copy and restoring the files). Its checklist verdicts match section 4; items 7, 8 and 12 to 14 were outside the diff it reviewed.
+
+## 11. Second security review (fresh session, 2026-12-03, `d44d495..8ae91e7`)
+
+`/security-review d44d495..8ae91e7` (fresh session, the committed M9 work including the section 10 fixes): **no blocking finding**; no path where unredacted or unapproved content reaches the cloud, nothing fails open, and every checklist item in the range holds (7 to 11 and 15, 16 checked; 12 to 14 outside the diff). Its four findings:
+
+| # | Severity | Finding | Done |
+|---|---|---|---|
+| 1 | low (availability) | `identify()` read the profile on the event loop; a path the agent points at a FIFO, `/dev/zero`, a huge file or a stalled mount could freeze the whole proxy (approval timeouts included). The cache could also grow one entry per path | Fixed: `identify()`, the recheck after approval and the cloud route's check run in worker threads (the guard holds a lock); the profile is opened non-blocking and read only if the open file is regular and at most 1 MB (else unreadable); the cache keeps at most 32 paths. Tests: `tests/unit/test_settings_guard.py::test_a_fifo_as_profile_does_not_block_and_counts_as_unreadable`, `tests/unit/test_settings_guard.py::test_an_oversized_profile_counts_as_unreadable`, `tests/unit/test_settings_guard.py::test_the_cache_holds_a_bounded_number_of_paths`, `tests/integration/test_proxy_cloud_route.py::test_a_slow_settings_check_does_not_stall_other_requests` (all four fail on `8ae91e7`; the last waited 0.83 s) |
+| 2 | low (F2 design gap) | A project's reference settings were taken at its first request, so a change made between proxy start and that request became the reference | Fixed: `create_app` records every registered project's settings at start (a broken project is skipped and judged when used). Only changes made while the proxy is stopped remain unseen. `tests/integration/test_proxy_cloud_route.py::test_settings_weakened_before_the_first_request_are_compared_too` (fails on `8ae91e7`) |
+| 3 | info | F7 was answered with a `sleep` process, an Apple platform binary, not the proxy (Homebrew Python) | Open: user-run check against the real proxy, `ps -Eww -p "$(pgrep -f 'scopecraft proxy start')" \| grep -c GROQ_API_KEY` from another window, expected `0` |
+| 4 | nit | `pyproject.toml` allowed FastAPI versions without `fastapi.telemetry`; the pins have no hashes | Fixed: `fastapi>=0.165,<1` (the tested version). Hashes stay in the ideas list |
+
+## 12. Third security review (fresh session, 2026-12-03, `8ae91e7..a73aaa6`)
+
+`/security-review 8ae91e7..a73aaa6` (the second-review fixes and the Keychain change, D20): **no blocking finding**; checklist items 1 to 4, 9, 10 hold, 16 partly (no hashes). Its findings and what was done:
+
+| # | Severity | Finding | Done |
+|---|---|---|---|
+| 1 | medium | `security` was found through PATH (`shutil.which`); a program of the user could plant one earlier on PATH (`~/.local/bin`, `/opt/homebrew/bin` are user-writable), get the real prompt answered, and keep the key, defeating D20 | Fixed: only `/usr/bin/security`, and only when it is a regular file (not a link) owned by root that neither group nor others can write (`cloud_client.trusted_tool`, `locate_security`). Shown here: with a planted `security` first on PATH, `shutil.which` returned the planted file, `locate_security('darwin')` returns `/usr/bin/security`. Tests: `tests/unit/test_review3_fixes.py::test_a_security_earlier_on_path_is_never_used`, `tests/unit/test_review3_fixes.py::test_only_a_root_owned_file_nobody_else_can_write_is_trusted` |
+| 2 | low | The lookup matched the service only; a second `groq` item under another account (trusting `security`, so no prompt) could be picked | Fixed: `-a <macOS user name>` as well (setup.md stores it with `-a "$USER"`); the start line now says a window should appear. `tests/unit/test_review3_fixes.py::test_the_lookup_names_the_account` |
+| 3 | low (availability) | `project.json`, the registry and the profile were read with blocking reads (a FIFO hangs `proxy start` or a worker); the guard held its one lock across file reads | Fixed: `util/fsutil.read_small_file` (non-blocking open, regular file only, at most 1 MB) for the global config, `project.json`, the registry and the redaction profile; the guard reads files outside its lock, which now covers only its cache and remembered settings. `tests/unit/test_review3_fixes.py::test_read_small_file`, `tests/unit/test_review3_fixes.py::test_a_fifo_as_project_json_is_an_invalid_project_not_a_hang`, `tests/unit/test_review3_fixes.py::test_a_fifo_as_registry_or_profile_is_an_error_not_a_hang`, `tests/unit/test_review3_fixes.py::test_a_slow_profile_does_not_hold_up_another_project` |
+| 4 | low / info | A registered project whose settings could not be read at start got its reference later, unmarked | Fixed: such ids are kept (`unrecorded_at_start`) and their approvals start with `NEW PROJECT: not recorded when this proxy started (registered later, or its settings could not be read then) ...`. `tests/unit/test_review3_fixes.py::test_a_project_unreadable_at_start_is_marked_later` |
+| 5 | nits | `LoadedKey`'s repr included the key; guide 7.4a still said the bearer key comes from `apiKeyEnv`; no hashes | Fixed the first two (`field(repr=False)`, `tests/unit/test_review3_fixes.py::test_the_loaded_key_is_not_in_its_repr`; guide line). Hashes stay in the ideas list |
+
+The new test module imports names that did not exist at `a73aaa6`, so it cannot run against that commit; finding 1's premise was shown directly (above).

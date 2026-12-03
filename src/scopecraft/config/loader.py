@@ -23,7 +23,8 @@ from scopecraft.config.models import (
     ProjectConfig,
     find_literal_secrets,
 )
-from scopecraft.util import paths
+from scopecraft.util import childenv, paths
+from scopecraft.util.fsutil import read_small_file
 
 #: File name of the committed template, used in fix hints.
 EXAMPLE_CONFIG_NAME = "config.example.yaml"
@@ -70,7 +71,7 @@ def load_global(path: Path | None = None, *, allow_non_loopback: bool = False) -
     """
     source = path if path is not None else paths.global_config_path()
     try:
-        text = source.read_text(encoding="utf-8")
+        text = read_small_file(source).decode("utf-8")
     except FileNotFoundError:
         raise ConfigError(
             source,
@@ -130,12 +131,15 @@ def parse_global(text: str, source: Path, *, allow_non_loopback: bool = False) -
         )
 
     try:
-        return GlobalConfig.model_validate(data, context={ALLOW_NON_LOOPBACK: allow_non_loopback})
+        config = GlobalConfig.model_validate(data, context={ALLOW_NON_LOOPBACK: allow_non_loopback})
     except ValidationError as exc:
         problems = problems_from_validation(
             exc, GlobalConfig, f"see {EXAMPLE_CONFIG_NAME} for the expected value"
         )
         raise ConfigError(source, problems) from None
+    # No program Scopecraft starts (git, opencode, osascript) may inherit the cloud key.
+    childenv.hide_variable(config.cloud.api_key_env)
+    return config
 
 
 def problems_from_validation(
@@ -274,7 +278,8 @@ def load_project(project_dir: str | os.PathLike[str]) -> ProjectContext:
             f"project folder {root} does not exist", root, code="project_missing"
         )
     try:
-        text = source.read_text(encoding="utf-8")
+        # Never blocks: the agent can put a FIFO where project.json was (M9 review 3).
+        text = read_small_file(source).decode("utf-8")
     except FileNotFoundError:
         return ProjectContext.unidentified(f"{source} not found", root, code="project_missing")
     except (OSError, UnicodeDecodeError) as exc:

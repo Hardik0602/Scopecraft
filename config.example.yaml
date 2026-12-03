@@ -50,8 +50,11 @@ cloud:
   tokenEstimateFactor: 1.0    # the chars/4 prompt estimate is multiplied by this (1.0 to 3.0); chars/4 is already high for agent requests
   requestTimeoutSeconds: 120  # how long the proxy waits for the cloud provider on one request (1 to 3600)
   maxRetryWaitSeconds: 30     # longest Retry-After honoured before the single retry (0 to 600)
-  apiKeyEnv: GROQ_API_KEY     # NAME of the environment variable, never the key itself.
-                              # Set it only in the shell that runs `scopecraft proxy start`, not in your shell profile.
+  apiKeyKeychainService: groq # macOS Keychain service the proxy reads the key from at start (macOS asks you to allow it).
+                              # The key then never sits in a process environment, which other programs can read (M9).
+                              # "" = read it from apiKeyEnv instead (other systems; weaker).
+  apiKeyEnv: GROQ_API_KEY     # NAME of the environment variable used when apiKeyKeychainService is "", never the key itself.
+                              # Never export it in your shell profile; on a Mac, leave it unset.
   requireApproval: true       # pause and ask before any cloud send
   approvalMode: terminal      # terminal | web
   approvalTimeoutSeconds: 120 # no answer = deny

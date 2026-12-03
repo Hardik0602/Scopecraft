@@ -77,6 +77,8 @@ class RedactionBlocked(Exception):
 
     def __init__(self, reason: str, message: str) -> None:
         self.reason = reason if reason in REASONS else REASON_INTERNAL
+        # True once the message says where in the request the problem is.
+        self.located = False
         super().__init__(message)
 
 
@@ -571,13 +573,43 @@ def _tool_call(value: Any, v: _Visitor) -> Any:
     return _walk_known(value, v, handlers, "a tool call")
 
 
-def _list_of(item: Callable[[Any, _Visitor], Any], what: str) -> Callable[[Any, _Visitor], Any]:
+def _located(exc: RedactionBlocked, what: str, index: int, item: Any) -> RedactionBlocked:
+    """Say where placeholder-shaped text was found: list position and message role.
+
+    Only the position and a role from the fixed set are added, never text. Without
+    it the user cannot tell which part of a request holds the text (M6: it was the
+    AGENTS.md example placeholders in OpenCode's system prompt).
+    """
+    if exc.reason != REASON_PLACEHOLDER_IN_INPUT or exc.located:
+        return exc
+    role = item.get("role") if isinstance(item, dict) else None
+    where = f"{what}[{index}]" + (f", role {role}" if role in ROLES else "")
+    located = RedactionBlocked(
+        exc.reason,
+        f"{exc} (found in {where}: for example a pasted redacted payload, or a file or "
+        "instruction that shows placeholder examples; remove that text and try again)",
+    )
+    located.located = True
+    return located
+
+
+def _list_of(
+    item: Callable[[Any, _Visitor], Any], what: str, *, locate: bool = False
+) -> Callable[[Any, _Visitor], Any]:
     def walk(value: Any, v: _Visitor) -> Any:
         if value is None:
             return None
         if not isinstance(value, list):
             raise _bad(f"{what} is not a list")
-        return [item(x, v) for x in value]
+        out = []
+        for index, x in enumerate(value):
+            try:
+                out.append(item(x, v))
+            except RedactionBlocked as exc:
+                if not locate:
+                    raise
+                raise _located(exc, what, index, x) from None
+        return out
 
     return walk
 
@@ -717,9 +749,9 @@ def _tool_choice(value: Any, v: _Visitor) -> Any:
 
 _BODY_HANDLERS: dict[str, Callable[[Any, _Visitor], Any]] = {
     "model": _drop,
-    "messages": _list_of(_message, "messages"),
-    "tools": _list_of(_tool, "tools"),
-    "functions": _list_of(_function_def, "functions"),
+    "messages": _list_of(_message, "messages", locate=True),
+    "tools": _list_of(_tool, "tools", locate=True),
+    "functions": _list_of(_function_def, "functions", locate=True),
     "tool_choice": _tool_choice,
     "function_call": lambda x, vis: (
         _one_of(FUNCTION_CALL_WORDS, "function_call")(x, vis)
@@ -785,6 +817,9 @@ class RedactionResult:
     # Only the placeholders this request sent, including its secrets; memory only.
     mapping: RedactionMap
     counts: dict[str, int] = field(default_factory=dict)  # distinct placeholders per kind
+    # The profile this request was redacted with (None: built-in rules only). The proxy
+    # judges this one, not another read of the file (M9 security review, finding 1).
+    profile: RedactionProfile | None = None
 
 
 def placeholder_counts(payload: Any) -> dict[str, int]:
@@ -833,7 +868,7 @@ def redact_for_cloud(
             }
             # The reply may restore only what this request sent.
             result = RedactionResult(
-                payload, mapping.restricted_to(sent), placeholder_counts(payload)
+                payload, mapping.restricted_to(sent), placeholder_counts(payload), profile
             )
         return result
     except RedactionBlocked:

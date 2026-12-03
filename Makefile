@@ -4,14 +4,27 @@ PYTHON ?= python3
 VENV := .venv
 BIN := $(VENV)/bin
 
-.PHONY: install check lint fmt typecheck test eval-retrieval eval-answers clean
+.PHONY: install lock audit check lint fmt typecheck test eval-retrieval eval-answers clean
 
 $(BIN)/python:
 	$(PYTHON) -m venv $(VENV)
 	$(BIN)/pip install --upgrade pip
 
+# Installs the exact versions in constraints.txt (M9).
 install: $(BIN)/python
-	$(BIN)/pip install -e '.[dev]'
+	$(BIN)/pip install -c constraints.txt -e '.[dev]'
+
+# Re-resolves every dependency to the newest version pyproject.toml allows and writes
+# constraints.txt. Run `make install`, `make check` and `make audit` afterwards.
+lock:
+	$(PYTHON) scripts/lock_constraints.py
+
+# Checks every pin in constraints.txt against PyPI's and OSV's vulnerability data
+# (M9). Needs pipx and the network; sends only package names and versions.
+PIP_AUDIT := pipx run --spec pip-audit==2.10.1 pip-audit --strict --no-deps --disable-pip
+audit:
+	$(PIP_AUDIT) -r constraints.txt
+	$(PIP_AUDIT) -s osv -r constraints.txt
 
 lint:
 	$(BIN)/ruff check .

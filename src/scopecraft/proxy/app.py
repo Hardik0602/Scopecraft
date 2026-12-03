@@ -20,6 +20,9 @@ visible, and each request writes one metadata-only log line.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import dataclasses
 import errno
 import hmac
 import json
@@ -35,16 +38,20 @@ import httpx
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.telemetry import TelemetryConfig
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from scopecraft import __version__
 from scopecraft.config.loader import cloud_models
 from scopecraft.config.models import GlobalConfig, split_listen
+from scopecraft.config.registry import RegistryError, load_registry, resolve_project
 from scopecraft.proxy import approval_web
 from scopecraft.proxy.cloud_client import has_answer
 from scopecraft.proxy.cloud_route import CloudRuntime, cloud_status_payload, run_cloud
 from scopecraft.proxy.filters import StreamFilter, strip_reply
 from scopecraft.proxy.router import RequestContext, RouteDecision, decide_route, identify_request
+from scopecraft.proxy.settings_guard import WEAKENED_CODE
 from scopecraft.proxy.upstream import LocalClient, PreparedRequest, UpstreamError
 from scopecraft.proxy.upstream import prepare_local_request as prepare
 from scopecraft.util.logging import FieldValue, log_event
@@ -55,6 +62,17 @@ CLOUD_HEADER = "X-Scopecraft-Cloud"
 TRIGGER_HEADER = "X-Scopecraft-Trigger"
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+#: FastAPI's built-in OpenTelemetry, all off (M9 dependency audit). Its spans and logs
+#: would hold request paths and exception messages, and `FASTAPI_OTEL_AUTO_CONFIGURE`
+#: in the environment would add exporters; an explicit setting overrides that variable.
+NO_TELEMETRY: TelemetryConfig = {
+    "tracing": False,
+    "metrics": False,
+    "logs": False,
+    "operation_spans": False,
+    "auto_configure": False,
+}
 
 
 def _error(status: int, message: str, code: str, headers: dict[str, str] | None = None) -> Response:
@@ -135,6 +153,23 @@ def create_app(
     """
     local_client = LocalClient(config.local, transport=transport)
     runtime = cloud if cloud is not None else CloudRuntime.build(config)
+    try:  # projects registered later are marked in their approvals (M9 review, finding 2)
+        registered = load_registry(registry)
+    except RegistryError:
+        registered = {}  # unreadable: every project counts as new and is marked
+    runtime.settings.known_at_start = frozenset(registered)
+    # Record every registered project's settings now, not at its first request: a change
+    # made between start and that request is then compared too (M9 security review 2,
+    # finding 2). One broken project must not stop the proxy; it is judged when used.
+    unrecorded: set[str] = set()
+    for known_id in sorted(registered):
+        try:
+            recorded = runtime.settings.check(config, resolve_project(known_id, registry=registry))
+        except Exception:
+            recorded = None
+        if recorded is None:  # not readable now: marked like a new project when it is
+            unrecorded.add(known_id)
+    runtime.settings.unrecorded_at_start = frozenset(unrecorded)
     listen_host, listen_port = split_listen(config.proxy.listen)
     allowed_hosts = _LOOPBACK_HOSTS | {listen_host.lower()}
     token = config.proxy.local_token.encode()
@@ -155,8 +190,10 @@ def create_app(
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        telemetry=NO_TELEMETRY,
     )
     app.state.cloud = runtime
+    app.add_middleware(ContainErrors)
 
     def guard(request: Request, endpoint: str, *, need_token: bool = True) -> Response | None:
         """Host and token checks; return an error reply, or None to continue."""
@@ -172,6 +209,22 @@ def create_app(
                     401, f"missing or wrong {TOKEN_HEADER} header (proxy.localToken)", "bad_token"
                 )
         return None
+
+    def identify(project_id: str | None) -> RequestContext:
+        """The request's project, with the cloud blocked when its safety settings got
+        weaker since the proxy first saw it (threat review F2)."""
+        ctx = identify_request(config, project_id, registry=registry)
+        # Checked even while the cloud is blocked, so the first settings seen are
+        # remembered (a project first seen with allowCloud: false stays that way).
+        checked = runtime.settings.check(config, ctx.project)
+        if not ctx.cloud_allowed or checked is None or not checked.weakened:
+            return ctx
+        return dataclasses.replace(
+            ctx,
+            cloud_allowed=False,
+            cloud_block_code=WEAKENED_CODE,
+            block_detail=checked.block_message(),
+        )
 
     def cross_site(request: Request, endpoint: str) -> Response | None:
         """Refuse a POST a web page could have sent (guide 7.3; M6 security review).
@@ -253,13 +306,15 @@ def create_app(
             return problem
         if (problem := cross_site(request, "chat")) is not None:
             return problem
-        ctx = identify_request(config, project_id, registry=registry)
+        # identify() reads project.json and the profile: off the event loop, so a slow
+        # or odd file cannot stall every other request (M9 security review 2, finding 1).
+        ctx = await asyncio.to_thread(identify, project_id)
         headers = _route_headers(ctx)
 
         def recheck() -> tuple[str, tuple[str, ...]]:
             """The project's cloud block code and allowed cloud models as they are now
             (read again after approval, right before the send)."""
-            now = identify_request(config, project_id, registry=registry)
+            now = identify(project_id)
             return now.cloud_block_code, cloud_models(config, now.project)
 
         meta: dict[str, FieldValue] = {
@@ -455,6 +510,73 @@ def create_app(
         return await chat(request, project_id)
 
     return app
+
+
+class ContainErrors:
+    """No unexpected exception leaves the proxy app (M9 log review).
+
+    An exception that escapes an ASGI app is printed by uvicorn to stderr with its
+    traceback and message, and a message can carry request text (a pydantic error
+    shows its input, a KeyError its key). This middleware catches it, writes one
+    metadata-only log line, and answers with an OpenAI-style 500 that names only the
+    exception's class; if the reply had already started (a stream), it ends the
+    stream with one error event. Nothing is re-raised, so uvicorn has nothing to print.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+        streaming = False
+        finished = False
+
+        async def tracked(message: Message) -> None:
+            nonlocal started, streaming, finished
+            if message["type"] == "http.response.start":
+                started = True
+                headers = dict(message.get("headers") or [])
+                streaming = headers.get(b"content-type", b"").startswith(b"text/event-stream")
+            elif message["type"] == "http.response.body" and not message.get("more_body"):
+                finished = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tracked)
+        except Exception as exc:
+            name = exc.__class__.__name__
+            log_event("request", endpoint=_endpoint_name(scope), status=500, error="internal")
+            message = f"scopecraft proxy: internal error ({name}); the request was stopped"
+            event = {"error": {"message": message, "type": "proxy_error", "code": "internal"}}
+            with contextlib.suppress(Exception):  # the client may be gone
+                if not started:
+                    body = json.dumps(event).encode()
+                    await send(
+                        {
+                            "type": "http.response.start",
+                            "status": 500,
+                            "headers": [(b"content-type", b"application/json")],
+                        }
+                    )
+                    await send({"type": "http.response.body", "body": body})
+                elif not finished:
+                    tail = f"data: {json.dumps(event)}\n\n".encode() if streaming else b""
+                    await send({"type": "http.response.body", "body": tail})
+
+
+def _endpoint_name(scope: Scope) -> str:
+    """The log's `endpoint` code for a request path."""
+    path = str(scope.get("path", ""))
+    if path.endswith("/chat/completions"):
+        return "chat"
+    if path.endswith("/models"):
+        return "models"
+    if path.startswith("/approve"):
+        return "approve"
+    return {"/health": "health", "/cloud/status": "cloud_status"}.get(path, "other")
 
 
 def _route_headers(ctx: RequestContext) -> dict[str, str]:

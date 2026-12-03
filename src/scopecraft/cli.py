@@ -33,7 +33,7 @@ from scopecraft.project_init import (
 from scopecraft.proxy.app import TOKEN_HEADER, ProxyStartError, bind_socket, create_app, serve
 from scopecraft.proxy.approval_terminal import TerminalApprover
 from scopecraft.proxy.approval_web import WebApprover
-from scopecraft.proxy.cloud_client import read_key
+from scopecraft.proxy.cloud_client import LoadedKey, forget_key, key_label, load_key
 from scopecraft.proxy.cloud_route import CloudRuntime
 from scopecraft.redaction.engine import RedactionBlocked, preview_text
 from scopecraft.state.mindmap.writer import MindmapError, update_mindmap
@@ -124,7 +124,16 @@ def redact_preview(
     config = _load_config()
     try:
         text = file.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+    except FileNotFoundError:
+        typer.echo(f"Cannot read {file}: no such file; check the path.", err=True)
+        raise typer.Exit(code=1) from None
+    except IsADirectoryError:
+        typer.echo(f"Cannot read {file}: it is a folder; give one file.", err=True)
+        raise typer.Exit(code=1) from None
+    except UnicodeDecodeError:
+        typer.echo(f"Cannot read {file}: it is not UTF-8 text.", err=True)
+        raise typer.Exit(code=1) from None
+    except OSError as exc:
         typer.echo(f"Cannot read {file} ({exc.__class__.__name__}).", err=True)
         raise typer.Exit(code=1) from None
     effective = effective_config(config, load_project(project_dir))
@@ -650,19 +659,22 @@ def _stdout_is_terminal() -> bool:
         return False
 
 
-def _cloud_summary(config: GlobalConfig) -> str:
-    """One line on what the cloud route will do (never the key, only its variable's name)."""
+def _cloud_summary(config: GlobalConfig, loaded: LoadedKey) -> str:
+    """One line on what the cloud route will do (never the key, only where it came from)."""
     cloud = config.cloud
     if not cloud.enabled:
         return "disabled (cloud.enabled: false); every request is served by the local model"
-    key = "set" if read_key(cloud) else "NOT set: cloud requests will be refused"
+    key = {
+        "keychain": f"key from {key_label(cloud)}",
+        "environment": f"key from {key_label(cloud)} (readable by other programs)",
+    }.get(loaded.source, f"NO key in {key_label(cloud)}: cloud requests will be refused")
     approval = (
         f"approval in the {'terminal' if cloud.approval_mode == 'terminal' else 'browser'} "
         f"({cloud.approval_timeout_seconds} s, no answer = deny)"
         if cloud.require_approval
         else "approval OFF (cloud.requireApproval: false)"
     )
-    return f"{cloud.provider} {', '.join(cloud.models)}; {cloud.api_key_env} {key}; {approval}"
+    return f"{cloud.provider} {', '.join(cloud.models)}; {key}; {approval}"
 
 
 def _approval_front_end(config: GlobalConfig, base: str) -> Callable[[CloudRuntime], None]:
@@ -728,10 +740,23 @@ def proxy_start(
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=1) from None
 
+    loaded = LoadedKey(None, "none")
+    if cloud.enabled:
+        if cloud.api_key_keychain_service:
+            typer.echo(
+                f"Reading the cloud key from {key_label(cloud)} "
+                "(macOS should now ask you to allow it; if no window appears, that item "
+                "does not ask before every read: see docs/setup.md step 6) ...",
+                err=True,
+            )
+        loaded = load_key(cloud)
+    for note in loaded.notes:
+        typer.echo(f"warning: {note}", err=True)
+
     typer.echo(f"scopecraft proxy {__version__} listening on {base}")
     typer.echo(f"  project URL for OpenCode: {base}/p/<projectId>/v1")
     typer.echo(f"  local model: {config.local.model} at {config.local.endpoint}")
-    typer.echo(f"  cloud: {_cloud_summary(config)}")
+    typer.echo(f"  cloud: {_cloud_summary(config, loaded)}")
     if config.proxy.local_token:
         typer.echo(f"  callers must send the {TOKEN_HEADER} header (proxy.localToken)")
     if allow_non_loopback and host not in ("127.0.0.1", "::1"):
@@ -741,7 +766,14 @@ def proxy_start(
     sclog.configure()
     sclog.log_event("proxy_start", port=port)
     try:
-        serve(create_app(config, front_ends=_approval_front_end(config, base)), sock)
+        # The key goes from the Keychain straight to the cloud client: never into an
+        # environment, which other programs of this user can read (M9, F7).
+        runtime = CloudRuntime.build(config, key=loaded.key, read_env_key=False)
+        proxy = create_app(config, cloud=runtime, front_ends=_approval_front_end(config, base))
+        # The cloud client now holds the key; take it out of the environment so no
+        # program the proxy starts can inherit it (threat review F1).
+        forget_key(cloud)
+        serve(proxy, sock)
     finally:
         sock.close()
         sclog.log_event("proxy_stop")

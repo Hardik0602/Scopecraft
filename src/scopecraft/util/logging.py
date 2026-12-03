@@ -22,10 +22,11 @@ Lines look like::
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TextIO
 
 from scopecraft.util.timeutil import iso_utc, utc_now
@@ -72,6 +73,7 @@ VOCABULARY: Mapping[str, frozenset[str]] = {
             "no_allowed_model",
             "cloud_no_key",
             "trigger_disabled",
+            "settings_weakened",
             # redaction blocks (redaction/engine.py REASONS)
             "redaction_no_project",
             "redaction_profile_error",
@@ -127,6 +129,9 @@ _INT_FIELDS = frozenset(
         "status",
         "upstream_status",
         "latency_ms",
+        # cloud_call: the user's approval wait and the provider's part, apart (M9)
+        "approval_ms",
+        "provider_ms",
         "prompt_tokens",
         "completion_tokens",
         "est_prompt_tokens",
@@ -169,6 +174,8 @@ FIELD_ORDER: tuple[str, ...] = (
     "upstream_status",
     "error",
     "latency_ms",
+    "approval_ms",
+    "provider_ms",
     "est_prompt_tokens",
     "max_tokens",
     "clamped",
@@ -233,12 +240,26 @@ def format_event(event: str, fields: Mapping[str, FieldValue]) -> str:
     return " ".join(parts)
 
 
+#: Called after every line `log_event` writes (the terminal approval prompt uses it to
+#: show itself again below a log line; M9). Listeners get no arguments, so no log
+#: content can reach them.
+_line_listeners: list[Callable[[], None]] = []
+
+
+def add_line_listener(listener: Callable[[], None]) -> None:
+    """Call `listener()` after each line `log_event` writes."""
+    _line_listeners.append(listener)
+
+
 def log_event(event: str, /, **fields: FieldValue) -> None:
     """Write one metadata-only event line. Never raises."""
     try:
         logging.getLogger(LOGGER_NAME).info(format_event(event, fields))
     except Exception:  # logging must never break a request
         return
+    for listener in tuple(_line_listeners):
+        with contextlib.suppress(Exception):  # a listener must never break a request
+            listener()
 
 
 class _UtcFormatter(logging.Formatter):

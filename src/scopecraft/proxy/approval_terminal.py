@@ -41,6 +41,7 @@ from collections.abc import Callable
 from typing import TextIO
 
 from scopecraft.proxy.approval import ApprovalQueue, PendingApproval
+from scopecraft.util import logging as sclog
 
 #: Input that arrives this soon after a prompt was shown is treated as type-ahead.
 TYPEAHEAD_GRACE_SECONDS = 1.0
@@ -77,6 +78,7 @@ def describe(pending: PendingApproval, seconds_left: int, waiting: int) -> str:
         "=" * 72,
         f"CLOUD APPROVAL{more}: {summary}",
         f"would be sent to: {models}",
+        *info.settings,
         "-" * 72,
         payload,
         "-" * 72,
@@ -112,6 +114,7 @@ class TerminalApprover:
         self._answered: set[str] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
+        self._reprompt_due = False
 
     # --- setup -----------------------------------------------------------------------
 
@@ -119,6 +122,9 @@ class TerminalApprover:
         """Register with the queue and start reading stdin (call once, on the loop)."""
         self._loop = loop
         self._queue.add_front_end(self.on_new, self.on_done)
+        # Log lines (stderr) from other requests land below a waiting prompt (stdout);
+        # show the prompt line again after them, so the question stays the last line.
+        sclog.add_line_listener(self._after_log_line)
         self._thread = threading.Thread(
             target=self._read_forever, name="scopecraft-approval-stdin", daemon=True
         )
@@ -138,6 +144,31 @@ class TerminalApprover:
                 return
             read_at = self._clock()
             loop.call_soon_threadsafe(self._answer, line, read_at)
+
+    def _after_log_line(self) -> None:
+        """A log line was written (any thread): reprint the prompt line soon, once."""
+        loop = self._loop
+        if loop is None or self._current is None or self._reprompt_due:
+            return
+        self._reprompt_due = True
+        with contextlib.suppress(RuntimeError):  # the loop is closed: nothing to show
+            loop.call_soon_threadsafe(self._reprompt)
+
+    def _reprompt(self) -> None:
+        self._reprompt_due = False
+        current = self._current
+        if current is None or self._closed:
+            return
+        # Only the question, not the payload again. The type-ahead clock is not reset:
+        # this is the same prompt, so an answer typed now is a real answer.
+        models = ", then ".join(current.info.models)
+        left = self._queue.seconds_left(current)
+        self._write(
+            safe_for_terminal(
+                f"(still waiting for the cloud request above) Send it to {models}? Type y to "
+                f"send, anything else to deny (denied automatically in {left} s): "
+            )
+        )
 
     # --- front end (called on the loop by ApprovalQueue) ---------------------------------
 

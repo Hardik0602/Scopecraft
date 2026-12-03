@@ -14,10 +14,9 @@ Nothing here gives time estimates. Size labels (S, M, L) are rough relative effo
 - LM Studio with a local MLX model downloaded (M0 chose Gemma 4 26B A4B, about 15 GB; fallback Qwen2.5 Coder 14B, about 8 GB).
 - OpenCode and OpenChamber installed.
 - Obsidian installed.
-- A Groq API key from console.groq.com/keys (D5). **Do not export it in your shell profile** (`~/.zshrc`, `~/.zprofile`): Claude Code inherits your shell environment, and permission rules cannot block every command that could read a variable. Keep the key in the macOS Keychain and load it only in the terminal where you run the real calls or the proxy, for example:
+- A Groq API key from console.groq.com/keys (D5). **Do not export it in your shell profile** (`~/.zshrc`, `~/.zprofile`): Claude Code inherits your shell environment, and permission rules cannot block every command that could read a variable. Keep the key in the macOS Keychain, set to ask before every read; the proxy reads it from there at start (`cloud.apiKeyKeychainService`, M9). A key exported in a terminal can be read by other programs of the user (M9, F7), so export it only for a user-run spike script, in a terminal you close right after:
   ```
-  security add-generic-password -s groq -a "$USER" -w   # once; prompts for the key
-  export GROQ_API_KEY="$(security find-generic-password -s groq -w)"   # only in the proxy/spike terminal
+  security add-generic-password -s groq -a "$USER" -T "" -w   # once; asks for the key; every later read asks you
   ```
 
 **Decide now (you can change later)**
@@ -158,16 +157,17 @@ The skills replace these prompts. Use the prompts only if a skill does not load.
 ## 7. After the build: daily use and maintenance
 
 - **Setup:** follow `docs/setup.md`; it installs the `scopecraft` command with pipx (it must be on PATH, because the assistant runs it too).
-- **Start:** LM Studio server, then load the key and run `scopecraft proxy start` in its own terminal, then open the project in OpenChamber.
-- **Update Scopecraft:** `git pull` in the source folder, then `pipx install --force <source folder>`; `scopecraft doctor` checks the result.
+- **Start:** LM Studio server, then `scopecraft proxy start` in its own terminal (allow the Keychain prompt if you use the cloud), then open the project in OpenChamber.
+- **Update Scopecraft:** `git pull` in the source folder, then `pipx install --force --pip-args="-c <source folder>/constraints.txt" <source folder>` (the exact versions tested, M9); `scopecraft doctor` checks the result.
 - **New project:** `scopecraft init` in the project folder and answer its questions (they are saved in `.scopecraft/project.json`); it writes `opencode.json` and copies `AGENTS.md` when they are missing (existing ones are left alone and the OpenCode entries are printed), and creates the mind map under `projects/<projectName>/` in the vault. Then `scopecraft doctor` in the folder checks that OpenCode offers only the proxy's model.
 - **Project history:** check that `scopecraft state add` entries appear (the assistant records them); `scopecraft mindmap update` rebuilds the map.
-- **Change a project setting:** rerun `scopecraft init` or edit `.scopecraft/project.json`.
+- **Change a project setting:** rerun `scopecraft init` or edit `.scopecraft/project.json`. If the change makes the cloud less strict (not confidential, cloud on, fewer names in the redaction profile), restart the proxy: until then it blocks the cloud for that project (`settings_weakened`).
 - **Change release:** edit `instance.release` in `~/.scopecraft/config.yaml`, then `scopecraft vault sync`.
 - **Add your own knowledge:** put notes in `<vault>/custom/`, then `scopecraft vault reindex`. Check what the assistant will find with `scopecraft vault search "<words>"`.
 - **Leave out parts of the official docs:** set `docs.exclude`, then `scopecraft vault sync`.
 - **Check what the cloud would see:** `scopecraft redact-preview <file>` in the project folder (after editing the redaction profile, too).
 - **Monthly:** `scopecraft vault sync`; `scopecraft doctor` warns when the vault is old.
+- **Dependencies (in the source folder, M9):** `make audit` checks the pinned versions in `constraints.txt` for known vulnerabilities (needs pipx and the network). To move to newer versions: `make lock`, `make install`, `make check`, `make audit`, then update the pipx install as above.
 - **Cloud model changes:** edit `cloud.model` and `fallbackModels` in the config after a direct test call works; then, with the proxy running, `scopecraft doctor` checks that the provider lists them.
 - **Ask for the cloud:** start a message with `/cloud`; approve the exact redacted payload in the proxy's terminal (`y`) or, in web mode, on `http://127.0.0.1:8787/approve` with the code the proxy's terminal shows. No answer within `cloud.approvalTimeoutSeconds` is a denial.
 

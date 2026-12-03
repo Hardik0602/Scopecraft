@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from scopecraft.config.models import GlobalConfig
-from scopecraft.util import paths
+from scopecraft.util import childenv, paths
 
 PROJECTS_DIR = "projects"
 MINDMAP_SUFFIX = ".canvas"
@@ -64,6 +64,7 @@ def icloud_synced_folders() -> frozenset[str]:
         try:
             result = subprocess.run(
                 [tool, "read", "com.apple.finder", key],
+                env=childenv.child_env(),
                 capture_output=True,
                 text=True,
                 timeout=DEFAULTS_TIMEOUT_SECONDS,

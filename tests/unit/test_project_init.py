@@ -21,6 +21,7 @@ from scopecraft.project_init import (
     new_project_id,
 )
 from scopecraft.state.store import StateStore
+from scopecraft.util import paths
 
 T0 = datetime(2026, 11, 28, 10, 0, tzinfo=UTC)
 MCP = ["/opt/acme/bin/python", "-m", "scopecraft"]
@@ -295,3 +296,32 @@ def test_opencode_config_matches_the_measured_reference() -> None:
     assert {p["action"] for p in ref["permissions"]} == set(DENIED_PERMISSIONS)
     assert [p["action"] for p in ref["policies"][2:]] == [p["action"] for p in data["policies"][2:]]
     assert set(ref["agents"]) == set(data["agents"])
+
+
+def test_private_files_are_readable_only_by_the_user(tmp_path: Path, isolated_env: Path) -> None:
+    """M9 threat review F4: settings, state and the map of decisions are 0600; only the
+    files meant to be shared (opencode.json, AGENTS.md) are 0644."""
+    config = _config(tmp_path)
+    root = _root(tmp_path)
+    result = _init(config, root)
+    private = [
+        root / ".scopecraft" / "project.json",
+        root / ".scopecraft" / "state.json",
+        result.map.path,
+        paths.registry_path(),
+    ]
+    for path in private:
+        assert path.stat().st_mode & 0o777 == 0o600, path
+    for path in (root / "opencode.json", root / "AGENTS.md"):
+        assert path.stat().st_mode & 0o777 == 0o644, path
+
+
+def test_the_home_folder_cannot_become_a_project(tmp_path: Path, isolated_env: Path) -> None:
+    """Its .scopecraft folder is the global one (config, registry, redaction profile)."""
+    (isolated_env / ".scopecraft").mkdir(exist_ok=True)
+    before = sorted(p.name for p in (isolated_env / ".scopecraft").iterdir())
+    with pytest.raises(InitError, match="is your home folder"):
+        _init(_config(tmp_path), isolated_env)
+    assert sorted(p.name for p in (isolated_env / ".scopecraft").iterdir()) == before
+    assert not (isolated_env / "AGENTS.md").exists()
+    assert not (isolated_env / "opencode.json").exists()

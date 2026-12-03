@@ -381,3 +381,46 @@ def test_reply_restores_only_placeholders_this_request_sent(tmp_path: Path) -> N
     assert content == "${jvar.[unknown: FIELD_1]} on x_acme_widget_order"
     assert unknown == ["<FIELD_1>"]
     assert "u_globex_badge_id" not in json.dumps(restored)
+
+
+@pytest.mark.parametrize(
+    ("body", "where"),
+    [
+        (
+            {
+                "messages": [
+                    {"role": "system", "content": "You help with ServiceNow."},
+                    {"role": "user", "content": "Explain"},
+                    {"role": "tool", "tool_call_id": "c1", "content": "row <TABLE_4> of Acme"},
+                ]
+            },
+            "messages[2], role tool",
+        ),
+        (
+            {
+                "messages": [{"role": "user", "content": [{"type": "text", "text": "<FIELD_2>"}]}],
+            },
+            "messages[0], role user",
+        ),
+        (
+            {
+                "messages": [{"role": "user", "content": "hi"}],
+                "tools": [
+                    {"type": "function", "function": {"name": "read", "description": "<HOST_1>"}}
+                ],
+            },
+            "tools[0]",
+        ),
+    ],
+)
+def test_placeholder_in_input_says_where_but_not_what(body: dict[str, Any], where: str) -> None:
+    """M9 error-message review: the block names the message position and role (never
+    the text), so the user can find what to remove."""
+    with pytest.raises(RedactionBlocked) as exc:
+        redact_payload(body, leak_profile(), RedactionMap())
+    assert exc.value.reason == "redaction_placeholder_in_input"
+    message = str(exc.value)
+    assert f"(found in {where}:" in message
+    for text in ("<TABLE_4>", "TABLE_4", "<FIELD_2>", "<HOST_1>", "Acme", "row"):
+        assert text not in message
+    assert message.count("found in") == 1  # one location, the outermost

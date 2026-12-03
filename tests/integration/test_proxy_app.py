@@ -534,3 +534,19 @@ def test_markers_are_kept_when_stripping_is_turned_off(
     client = make_client({"local": {"stripLeadingBlocks": []}})
     with client.stream("POST", "/v1/chat/completions", json=_chat(stream=True)) as response:
         assert "".join(response.iter_text()) == GEMMA_MARKER_SSE
+
+
+def test_fastapi_telemetry_is_off_even_when_the_environment_asks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """M9 dependency audit: FastAPI's OpenTelemetry stays off, so no span, metric or log
+    with request paths or exception messages can be exported."""
+    monkeypatch.setenv("FASTAPI_OTEL_AUTO_CONFIGURE", "true")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector.acme.example")
+    app = create_app(GlobalConfig())
+    settings = app._telemetry
+    assert not any(
+        settings[name]
+        for name in ("tracing", "metrics", "logs", "operation_spans", "auto_configure")
+    )
+    assert not app._native_telemetry.enabled()

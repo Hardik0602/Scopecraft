@@ -46,6 +46,7 @@ from fastapi.responses import HTMLResponse, Response
 
 from scopecraft.proxy.approval import ApprovalQueue, PendingApproval
 from scopecraft.proxy.approval_terminal import safe_for_terminal
+from scopecraft.util import childenv
 
 #: Longest decision form body the proxy reads.
 MAX_FORM_BYTES = 4096
@@ -119,7 +120,8 @@ def approval_page(pending: PendingApproval, seconds_left: int) -> HTMLResponse:
         f"<dt>Project</dt><dd>{_e(info.project_name)} ({_e(info.project_id)})</dd>"
         f"<dt>Trigger</dt><dd>{_e(info.trigger)}</dd>"
         f"<dt>Would be sent to</dt><dd>{_e(models)}</dd>"
-        f"<dt>Size</dt><dd>about {info.est_tokens} tokens; placeholders: {_e(counts)}</dd>"
+        + "".join(f"<dt>Settings</dt><dd>{_e(line)}</dd>" for line in info.settings)
+        + f"<dt>Size</dt><dd>about {info.est_tokens} tokens; placeholders: {_e(counts)}</dd>"
         f"<dt>Time left</dt><dd>denied automatically about {seconds_left} s after this page "
         "was loaded</dd></dl>"
         f"{form('approve', 'Approve and send')}{form('deny', 'Deny')}"
@@ -295,6 +297,7 @@ def macos_notify(message: str) -> None:
     with contextlib.suppress(OSError):
         subprocess.Popen(
             [osascript, *script, message],
+            env=childenv.child_env(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

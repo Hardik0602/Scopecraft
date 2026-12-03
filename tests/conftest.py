@@ -28,6 +28,11 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # Doctor runs `opencode models`; tests must never start the user's real OpenCode.
     # Tests of that check install a fake script instead (test_doctor_opencode.py).
     monkeypatch.setattr("scopecraft.doctor.find_opencode", lambda: None)
+    # Never read the user's real Keychain: tests of the Keychain reader install a fake
+    # `security` themselves (M9, F7).
+    monkeypatch.setattr("scopecraft.proxy.cloud_client.find_security", lambda: None)
+    # Terminal approvers register a log-line listener; drop them between tests.
+    monkeypatch.setattr("scopecraft.util.logging._line_listeners", [])
     return home
 
 

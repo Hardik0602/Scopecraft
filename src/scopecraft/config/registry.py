@@ -22,6 +22,7 @@ from pathlib import Path
 from scopecraft.config.loader import ProjectContext, load_project
 from scopecraft.config.models import ProjectConfig, is_project_id
 from scopecraft.util import paths
+from scopecraft.util.fsutil import read_small_file
 
 REGISTRY_VERSION = 1
 _FILE_MODE = 0o600
@@ -39,7 +40,7 @@ def load_registry(registry: Path | None = None) -> dict[str, Path]:
     """Return the registered projects. A missing file is an empty registry."""
     source = registry if registry is not None else paths.registry_path()
     try:
-        text = source.read_text(encoding="utf-8")
+        text = read_small_file(source).decode("utf-8")  # never blocks (M9 review 3)
     except FileNotFoundError:
         return {}
     except (OSError, UnicodeDecodeError) as exc:

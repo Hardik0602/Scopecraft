@@ -205,7 +205,7 @@ def make(tmp_path: Path, log_stream: io.StringIO) -> Callable[..., Proxy]:
         )
         registry = tmp_path / "projects.json"
         root = tmp_path / "acme-project"
-        _write_project(root, PROJECT_ID, allowCloud=True, **(project or {}))
+        _write_project(root, PROJECT_ID, **{"allowCloud": True, **(project or {})})
         reg.register(PROJECT_ID, root, registry=registry)
         other = tmp_path / "globex-project"
         _write_project(other, NO_CLOUD_ID, allowCloud=False)
@@ -909,4 +909,336 @@ async def test_all_models_removed_during_approval_sends_nothing(
         proxy.runtime.approvals.decide(proxy.approver.asked[0].id, True)
         r = await task
     assert r.status_code == 403 and r.json()["error"]["code"] == "no_allowed_model"
+    assert proxy.cloud.requests == []
+
+
+# --- weakened project settings (M9 threat review F2) -----------------------------------
+
+
+def _weaker_profile() -> str:
+    """The leak profile without one term: what a steered agent might write."""
+    assert "Project Bluebird, " in LEAK_PROFILE_YAML
+    return LEAK_PROFILE_YAML.replace("Project Bluebird, ", "")
+
+
+async def test_weakened_profile_blocks_the_cloud_until_restart(
+    make: Callable[..., Proxy], tmp_path: Path, log_stream: io.StringIO
+) -> None:
+    proxy = make()
+    async with proxy.client() as c:
+        first = await c.post(_url(), json=_chat("How do I query incidents?"))  # local
+        assert first.status_code == 200 and proxy.cloud.requests == []
+        (tmp_path / "profiles" / "default.yaml").write_text(_weaker_profile())
+        r = await c.post(_url(), json=_chat(f"/cloud {CONFIDENTIAL}"))
+        local = await c.post(_url(), json=_chat("And for problems?"))
+    assert r.status_code == 403
+    error = r.json()["error"]
+    assert error["code"] == "settings_weakened"
+    assert r.headers[CLOUD_HEADER] == "blocked; reason=settings_weakened"
+    assert "1 terms fewer in the redaction profile" in error["message"]
+    assert "restart the proxy" in error["message"]
+    _no_seed_in(error["message"])
+    assert proxy.cloud.requests == [] and proxy.approver.asked == []
+    assert local.status_code == 200  # the local route is not affected
+    assert "reason=settings_weakened" in log_stream.getvalue()
+    # A restarted proxy (a new runtime) accepts the settings as they are now.
+    restarted = make(profile=_weaker_profile())
+    async with restarted.client() as c:
+        again = await c.post(_url(), json=_chat(f"/cloud {CONFIDENTIAL}"))
+    assert again.status_code == 200, again.text
+    assert len(restarted.cloud.requests) == 1
+
+
+async def test_project_made_non_confidential_blocks_the_cloud(
+    make: Callable[..., Proxy],
+) -> None:
+    proxy = make()
+    async with proxy.client() as c:
+        await c.post(_url(), json=_chat("How do I query incidents?"))
+        _write_project(proxy.root, PROJECT_ID, allowCloud=True, isConfidential=False)
+        r = await c.post(_url(), json=_chat(f"/cloud {CONFIDENTIAL}"))
+    assert r.status_code == 403 and r.json()["error"]["code"] == "settings_weakened"
+    assert "isConfidential changed to false" in r.json()["error"]["message"]
+    assert proxy.cloud.requests == []
+
+
+async def test_cloud_turned_on_after_the_first_request_needs_a_restart(
+    make: Callable[..., Proxy],
+) -> None:
+    proxy = make(project={"allowCloud": False})  # as the proxy saw it at start
+    async with proxy.client() as c:
+        first = await c.post(_url(), json=_chat(f"/cloud {CONFIDENTIAL}"))
+        assert first.json()["error"]["code"] == "allow_cloud_false"
+        _write_project(proxy.root, PROJECT_ID, allowCloud=True)
+        r = await c.post(_url(), json=_chat(f"/cloud {CONFIDENTIAL}"))
+    assert r.status_code == 403 and r.json()["error"]["code"] == "settings_weakened"
+    assert proxy.cloud.requests == []
+
+
+async def test_settings_weakened_during_approval_send_nothing(
+    make: Callable[..., Proxy], tmp_path: Path
+) -> None:
+    proxy = make(answer=None)
+    async with proxy.client() as c:
+        task = asyncio.create_task(c.post(_url(), json=_chat(f"/cloud {CONFIDENTIAL}")))
+        while not proxy.approver.asked:
+            await asyncio.sleep(0.001)
+        (tmp_path / "profiles" / "default.yaml").write_text(_weaker_profile())
+        proxy.runtime.approvals.decide(proxy.approver.asked[0].id, True)
+        r = await task
+    assert r.status_code == 403 and r.json()["error"]["code"] == "settings_weakened"
+    assert "nothing was sent" in r.json()["error"]["message"]
+    assert proxy.cloud.requests == []
+
+
+async def test_the_approval_shows_the_redaction_settings_and_stronger_changes(
+    make: Callable[..., Proxy], tmp_path: Path
+) -> None:
+    proxy = make()
+    async with proxy.client() as c:
+        await c.post(_url(), json=_chat(f"/cloud {CONFIDENTIAL}"))
+        stronger = LEAK_PROFILE_YAML.replace("terms: [", "terms: [Initech Payroll, ")
+        (tmp_path / "profiles" / "default.yaml").write_text(stronger)
+        r = await c.post(_url(), json=_chat(f"/cloud {CONFIDENTIAL} again"))
+    assert r.status_code == 200, r.text
+    first, second = (pending.info.settings for pending in proxy.approver.asked)
+    assert first[0].startswith("redaction: confidential project; profile ")
+    assert "4 terms, 4 term words" in first[0] and len(first) == 1
+    assert "5 terms, 4 term words" in second[0]
+    assert second[1].endswith("(not weaker): 1 more terms")
+
+
+# --- log review (M9 step 5) -------------------------------------------------------------
+
+
+def _cloud_call_line(log: str) -> dict[str, str]:
+    lines = [line for line in log.splitlines() if "event=cloud_call" in line]
+    assert len(lines) == 1, lines
+    return dict(part.split("=", 1) for part in lines[0].split()[1:])
+
+
+async def test_cloud_call_logs_the_approval_wait_and_the_provider_time_apart(
+    make: Callable[..., Proxy], log_stream: io.StringIO
+) -> None:
+    proxy = make(answer=None)
+    async with proxy.client() as c:
+        task = asyncio.create_task(c.post(_url(), json=_chat(f"/cloud {CONFIDENTIAL}")))
+        while not proxy.approver.asked:
+            await asyncio.sleep(0.001)
+        await asyncio.sleep(0.12)  # the user takes a moment
+        proxy.runtime.approvals.decide(proxy.approver.asked[0].id, True)
+        assert (await task).status_code == 200
+    line = _cloud_call_line(log_stream.getvalue())
+    approval, provider, total = (int(line[k]) for k in ("approval_ms", "provider_ms", "latency_ms"))
+    assert approval >= 100
+    assert provider < approval and approval + provider <= total + 1
+
+
+async def test_a_denied_request_logs_no_provider_time(
+    make: Callable[..., Proxy], log_stream: io.StringIO
+) -> None:
+    proxy = make(answer=False)
+    async with proxy.client() as c:
+        await c.post(_url(), json=_chat(f"/cloud {CONFIDENTIAL}"))
+    line = _cloud_call_line(log_stream.getvalue())
+    assert line["approval"] == "denied" and "approval_ms" in line
+    assert "provider_ms" not in line
+
+
+def _echo(code: int) -> Handler:
+    """A provider error whose text repeats the whole request (the worst case for a log)."""
+    return lambda r: httpx.Response(code, text=r.content.decode())
+
+
+class _Exploding:
+    """A StreamFilter stand-in that fails part-way, with request text in its message."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.lines = 0
+
+    def __call__(self, _blocks: Any) -> _Exploding:
+        return self
+
+    def process(self, line: str) -> list[str]:
+        self.lines += 1
+        if self.lines > 1:
+            raise ValueError(f"cannot filter {self.text}")
+        return [line]
+
+    def finish(self) -> list[str]:
+        return []
+
+
+LEAK_PATHS = (
+    "cloud_ok",
+    "cloud_ok_stream",
+    "denied",
+    "timeout",
+    "provider_429",
+    "provider_403",
+    "provider_413",
+    "provider_timeout",
+    "local_error_to_cloud",
+    "local_error_local_only",
+    "redaction_blocked",
+    "handler_exception",
+    "stream_exception",
+)
+
+
+@pytest.mark.parametrize("path", LEAK_PATHS)
+@pytest.mark.parametrize("name", sorted(CORPUS_SEEDS))
+async def test_no_log_line_or_terminal_output_holds_content(
+    make: Callable[..., Proxy],
+    log_stream: io.StringIO,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    path: str,
+) -> None:
+    """M9 log review: the leak corpus through every route and error path. Nothing the
+    proxy, uvicorn, httpx, asyncio or any other logger writes, and nothing printed to
+    stdout or stderr, holds a seeded name, a fake secret or the cloud key."""
+    caplog.set_level(logging.DEBUG)
+    text = (CORPUS / name).read_text()
+    seeds = [s for key in ("identifiers", "terms", "secrets") for s in CORPUS_SEEDS[name][key]]
+    limits = {"maxTokensPerMinute": 30000, "maxTokensPerDay": 300000}
+    options: dict[str, Any] = {"cloud": limits}
+    message, url, stream = f"/cloud Review this file:\n{text}", _url(), False
+    if path == "cloud_ok_stream":
+        stream = True
+    elif path == "denied":
+        options["answer"] = False
+    elif path == "timeout":
+        options["answer"] = None
+    elif path.startswith("provider_") and path != "provider_timeout":
+        options["cloud_handlers"] = [_echo(int(path.rsplit("_", 1)[1]))]
+    elif path == "provider_timeout":
+        options["cloud_handlers"] = [_timeout]
+    elif path == "local_error_to_cloud":
+        options["local_handlers"] = [local_down]
+        message = f"Review this file:\n{text}"
+    elif path == "local_error_local_only":
+        options["local_handlers"] = [local_down]
+        message, url = f"Review this file:\n{text}", _url(NO_CLOUD_ID)
+    elif path == "redaction_blocked":
+        message += "\nAlso see <TABLE_77>."  # placeholder-shaped input blocks redaction
+    elif path == "handler_exception":
+        message = f"Review this file:\n{text}"
+
+        def explode(*_args: Any) -> Any:
+            raise ValueError(f"cannot prepare {text}")
+
+        monkeypatch.setattr("scopecraft.proxy.app.prepare", explode)
+    elif path == "stream_exception":
+        message, stream = f"Review this file:\n{text}", True
+        monkeypatch.setattr("scopecraft.proxy.app.StreamFilter", _Exploding(text))
+
+    proxy = make(**options)
+    if path == "timeout":
+        proxy.runtime.approvals.timeout_seconds = 0.05
+    async with proxy.client() as c:  # an exception escaping the app would raise here
+        r = await c.post(url, json=_chat(message, stream=stream))
+
+    if path in {"handler_exception", "stream_exception"}:
+        assert ("ValueError" in r.text) and ("internal" in r.text)
+        _no_seed_in(r.text, seeds)
+        assert "error=internal" in log_stream.getvalue()
+    captured = capsys.readouterr()
+    written = "\n".join(
+        [log_stream.getvalue(), caplog.text, captured.out, captured.err]
+        + [record.getMessage() for record in caplog.records]
+    )
+    # Project ids are logged by design; the fixture's ids are made of company words,
+    # real ones are random (`p-` + 8 characters, D16), so they are masked here.
+    written = written.replace(PROJECT_ID, "<id>").replace(NO_CLOUD_ID, "<id>")
+    _no_seed_in(written, [*seeds, FAKE_KEY])
+    assert "Traceback" not in written
+
+
+async def test_a_profile_swapped_between_reads_is_judged_by_what_redaction_used(
+    make: Callable[..., Proxy], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M9 security review, finding 1: the guard read the profile file, then redaction
+    read it again. A swap loop could make the guard see the full profile and redaction a
+    weakened one; with approval off that request went out with company terms."""
+    from scopecraft.redaction.profile import parse_profile
+
+    proxy = make(cloud={"requireApproval": False})
+    async with proxy.client() as c:
+        await c.post(_url(), json=_chat("How do I query incidents?"))  # first seen: full
+        weaker = parse_profile(_weaker_profile(), Path("default.yaml"))
+        # The file on disk stays full; only redaction's own read sees the weaker one.
+        monkeypatch.setattr("scopecraft.redaction.engine.load_profile", lambda _path: weaker)
+        r = await c.post(_url(), json=_chat(f"/cloud {CONFIDENTIAL}"))
+    assert r.status_code == 403 and r.json()["error"]["code"] == "settings_weakened"
+    assert "1 terms fewer" in r.json()["error"]["message"]
+    assert proxy.cloud.requests == []
+
+
+async def test_a_project_registered_after_start_is_marked_in_the_approval(
+    make: Callable[..., Proxy], tmp_path: Path
+) -> None:
+    """M9 security review, finding 2: a project the agent registers while the proxy runs
+    has no earlier settings to compare with, so its approval says so plainly."""
+    proxy = make(answer=False)
+    late_id = "initech-ops-3c4d"
+    late_root = tmp_path / "initech-project"
+    _write_project(late_root, late_id, allowCloud=True, isConfidential=False)
+    reg.register(late_id, late_root, registry=tmp_path / "projects.json")
+    async with proxy.client() as c:
+        await c.post(_url(late_id), json=_chat(f"/cloud {CONFIDENTIAL}"))
+        await c.post(_url(), json=_chat(f"/cloud {CONFIDENTIAL}"))
+    late, known = (pending.info for pending in proxy.approver.asked)
+    assert late.project_id == late_id and known.project_id == PROJECT_ID
+    assert late.settings[0].startswith("NEW PROJECT: not recorded when this proxy started")
+    assert "NOT confidential" in late.settings[1]
+    assert not any("NEW PROJECT" in line for line in known.settings)
+    assert proxy.cloud.requests == []  # both denied
+
+
+async def test_a_slow_settings_check_does_not_stall_other_requests(
+    make: Callable[..., Proxy], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M9 security review 2, finding 1: the guard reads files the agent can point
+    anywhere (a stalled mount, a FIFO); it runs off the event loop, so /health and other
+    requests are still answered while it waits."""
+    import time
+
+    from scopecraft.proxy.settings_guard import SettingsGuard
+
+    proxy = make()
+    original = SettingsGuard.check
+
+    def slow(self: SettingsGuard, *args: Any, **kwargs: Any) -> Any:
+        time.sleep(0.8)  # a blocking read, as a stalled file would be
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(SettingsGuard, "check", slow)
+    async with proxy.client() as c:
+        started = time.monotonic()
+        chat = asyncio.create_task(c.post(_url(), json=_chat("How do I query incidents?")))
+        await asyncio.sleep(0.05)  # the chat request is now inside the slow check
+        health = await c.get("/health")
+        # On the event loop the check would block this coroutine too, for 0.8 s.
+        waited = time.monotonic() - started
+        assert (await chat).status_code == 200
+    assert health.status_code == 200
+    assert waited < 0.4, f"/health waited {waited:.2f} s behind the settings check"
+
+
+async def test_settings_weakened_before_the_first_request_are_compared_too(
+    make: Callable[..., Proxy],
+) -> None:
+    """M9 security review 2, finding 2: the proxy records every registered project's
+    settings when it starts, so a change made before that project's first request (by an
+    agent working in another project, say) does not become the reference."""
+    proxy = make()  # registered and recorded at start: confidential, cloud allowed
+    _write_project(proxy.root, PROJECT_ID, allowCloud=True, isConfidential=False)
+    async with proxy.client() as c:
+        r = await c.post(_url(), json=_chat(f"/cloud {CONFIDENTIAL}"))  # first request
+    assert r.status_code == 403 and r.json()["error"]["code"] == "settings_weakened"
+    assert "isConfidential changed to false" in r.json()["error"]["message"]
     assert proxy.cloud.requests == []

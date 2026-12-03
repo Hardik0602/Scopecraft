@@ -147,10 +147,10 @@ It lists files including `README.md`, `config.example.yaml` and `pyproject.toml`
 ### Install the command
 
 ```bash
-pipx install ~/scopecraft
+pipx install --pip-args="-c $HOME/scopecraft/constraints.txt" ~/scopecraft
 ```
 
-It ends with `installed package scopecraft 0.1.0` and `These apps are now available - scopecraft`. Then:
+The `-c ... constraints.txt` part installs exactly the library versions Scopecraft was tested with. It ends with `installed package scopecraft 0.1.0` and `These apps are now available - scopecraft`. Then:
 
 ```bash
 pipx ensurepath
@@ -246,15 +246,22 @@ The template contains made-up example names (`Acme Widgets`, `Project Bluebird`,
 Without a cloud key everything stays on your Mac and the cloud is never used; you can skip the rest of this step. With one, you can send hard questions to a stronger cloud model (Groq's free plan; the model is `openai/gpt-oss-120b`), after Scopecraft has hidden confidential names and you have approved the exact text.
 
 1. Go to **console.groq.com**, create an account, open **API Keys** and click **Create API Key**. Copy the key (it starts with `gsk_`). Groq shows it only once.
-2. Store it in the macOS Keychain (your Mac's password store):
+2. Store it in the macOS Keychain (your Mac's password store), set so that macOS asks you every time a program wants to read it (the `-T ""` part):
 
    ```bash
-   security add-generic-password -s groq -a "$USER" -w
+   security add-generic-password -s groq -a "$USER" -T "" -w
    ```
 
-   It asks `password data for new item:`. Paste the key (**Cmd + V**; nothing shows) and press Return, then paste it again when asked to retype it and press Return.
+   It asks `password data for new item:`. Paste the key (**Cmd + V**; nothing shows) and press Return, then paste it again when asked to retype it and press Return. If it says the item already exists (you stored a key with an earlier version of this guide), remove the old one with `security delete-generic-password -s groq` and run the line again; if that old key was ever exported in a Terminal window, also create a new key at Groq and delete the old one there.
+3. Check that macOS now asks before giving the key out:
 
-**Never** put the key in a settings file or in `~/.zshrc` or `~/.zprofile`: every program you start would then be able to read it. Step 8 loads it only in the one Terminal window that needs it. Before sending any client's code to the cloud, check that the client's contract allows sending (redacted) code to a third party; if not, choose "no" to the cloud question for that project (step 10).
+   ```bash
+   security find-generic-password -s groq -w > /dev/null
+   ```
+
+   A macOS window asks whether `security` may use the item. Click **Deny**: Terminal then prints an error, which is right. From now on, allow it only when you have just started the proxy (step 8), never at any other time, and never click **Always Allow**.
+
+**Never** put the key in a settings file, in `~/.zshrc` or `~/.zprofile`, or `export` it in a Terminal window: a key in a program's environment can be read by every other program you run, including the assistant. The proxy reads it straight from the Keychain when it starts (step 8). Before sending any client's code to the cloud, check that the client's contract allows sending (redacted) code to a third party; if not, choose "no" to the cloud question for that project (step 10).
 
 ---
 
@@ -286,19 +293,15 @@ Do not edit the notes in the release folder (for example `brazil/`): the next sy
 
 The proxy is a small program that sits between the assistant and the models. Every request goes through it; it chooses local or cloud, hides confidential names, and asks for your approval before anything goes to the cloud. **It must be running whenever you use the assistant.**
 
-Open a **new Terminal window** (Cmd + N) just for the proxy. If you stored a cloud key in step 6, first run:
-
-```bash
-export GROQ_API_KEY="$(security find-generic-password -s groq -w)"
-```
-
-(macOS may ask to allow access to the Keychain; click **Allow**.) Then start the proxy:
+Open a **new Terminal window** (Cmd + N) just for the proxy and start it:
 
 ```bash
 scopecraft proxy start
 ```
 
-It prints `scopecraft proxy 0.1.0 listening on http://127.0.0.1:8787`, the local model, and a `cloud:` line saying whether it has the key (it never shows the key). Then it waits and prints one line for each request (which project, local or cloud, sizes; never your text).
+If you stored a cloud key in step 6, it first prints `Reading the cloud key from the Keychain item 'groq' ...` and macOS asks whether `security` may use the item (it may ask for your Mac's login password): click **Allow**, not **Always Allow**. Without a key, the cloud is simply not used (click **Deny**, or skip step 6).
+
+It prints `scopecraft proxy 0.1.0 listening on http://127.0.0.1:8787`, the local model, and a `cloud:` line saying where the key came from, such as `key from the Keychain item 'groq'` (it never shows the key). Then it waits and prints one line for each request (which project, local or cloud, sizes; never your text).
 
 **Leave this window open.** Cloud approvals are asked in it. To stop the proxy, click in this window and press **Ctrl + C**. Next time, open a new window and run the same commands again.
 
@@ -315,7 +318,7 @@ scopecraft doctor
 It checks the whole setup, one line each:
 
 - `[ OK ]`: fine.
-- `[WARN]`: worth reading; a `fix:` line under it says what to do. `cloud key: ... not set in this shell` is normal here, because the key is only in the proxy's window.
+- `[WARN]`: worth reading; a `fix:` line under it says what to do. `cloud key` says the proxy reads the key from the Keychain (doctor never reads it). If it warns that `GROQ_API_KEY` is set in this shell, remove any `export GROQ_API_KEY` line from `~/.zprofile` or `~/.zshrc` and open a new window.
 - `[SKIP]`: does not apply yet. Outside a project folder, `project` and `opencode` are skipped.
 - `[FAIL]`: must be fixed; follow its `fix:` line.
 
@@ -399,10 +402,50 @@ Only if you stored a key (step 6), started the proxy with it (step 8), and answe
    ```
 
 3. In OpenChamber, send a message that **starts with** `/cloud`: */cloud Explain what widget.js does.*
-4. Switch to the proxy window. It shows the exact text it would send and asks for approval. Type `y` and press Return.
+4. Switch to the proxy window. It shows the exact text it would send, a `redaction:` line saying whether the project is confidential and how many names the profile hides, and asks for approval. Type `y` and press Return.
 5. The answer appears in OpenChamber with the real names put back.
 
 If you do not answer within 2 minutes, nothing is sent and the assistant shows an error. That is the safe default.
+
+### Optional: stop OpenCode's own model list download
+
+Every time it runs, OpenCode (inside OpenChamber too) downloads its list of models from `opencode.ai`. That is OpenCode's own traffic, not a request through Scopecraft. Scopecraft's tests saw no chat text go there, but the connection is encrypted, so its content could not be read. Two settings stop it; they also stop OpenCode offering its free online models. They are environment settings, so they cannot go in the project's files.
+
+**For OpenCode in Terminal**, add them to your Terminal settings (one command; run it only once):
+
+```bash
+printf '\n# Scopecraft: no OpenCode model list download\nexport OPENCODE_DISABLE_FREE_MODELS=1\nexport OPENCODE_DISABLE_MODELS_FETCH=1\n' >> ~/.zprofile
+```
+
+**For OpenChamber opened from the Dock**, tell macOS (these last until you log out or restart the Mac, so run them again after a restart):
+
+```bash
+launchctl setenv OPENCODE_DISABLE_FREE_MODELS 1
+```
+
+```bash
+launchctl setenv OPENCODE_DISABLE_MODELS_FETCH 1
+```
+
+Then quit OpenChamber (Cmd + Q), stop OpenCode's background helper so it starts again with the settings, and quit Terminal (Cmd + Q):
+
+```bash
+opencode service stop
+```
+
+**Check**, in a new Terminal window. First the Terminal settings (this asks a private OpenCode, so it uses this window's settings):
+
+```bash
+cd ~ && opencode models --standalone | grep -c '^opencode/'
+```
+
+It prints `0`. (Without the settings it prints a number such as `11`: OpenCode's free online models.) Then the background helper, which OpenChamber uses:
+
+```bash
+opencode service stop && opencode models | grep -c '^opencode/'
+```
+
+It prints `0` too. If the first check says `0` and the second does not, the helper did not get the settings: run the two `launchctl setenv` lines again, then this check again. If the first check does not say `0`, the line in `~/.zprofile` is missing: open a new Terminal window and try again. Then open OpenChamber from the Dock and work as usual. (This optional step is new and has not yet been tried with OpenChamber; if anything stops working, undo it as in step 14.9.)
 
 ---
 
@@ -416,7 +459,7 @@ If you do not answer within 2 minutes, nothing is sent and the assistant shows a
 
 **Changes:**
 
-- **Update Scopecraft:** get the new files (download the ZIP again and replace `~/scopecraft` with it, or run `git pull` inside `~/scopecraft`), then `pipx install --force ~/scopecraft`. Existing projects keep working. A project's `AGENTS.md` is never overwritten; to get a newer one, delete it and run `scopecraft init` in the project again.
+- **Update Scopecraft:** get the new files (download the ZIP again and replace `~/scopecraft` with it, or run `git pull` inside `~/scopecraft`), then `pipx install --force --pip-args="-c $HOME/scopecraft/constraints.txt" ~/scopecraft`. Existing projects keep working. A project's `AGENTS.md` is never overwritten; to get a newer one, delete it and run `scopecraft init` in the project again.
 - **Change the ServiceNow release:** edit `release:` in `~/.scopecraft/config.yaml` (step 5), then `scopecraft vault sync`. The old release's folder stays in the vault until you delete it.
 - **Add your own notes:** put markdown files in the `custom` folder inside `~/Obsidian/ServiceNowVault` (create it if missing), then `scopecraft vault reindex`. Search results label them as your own notes, never as official documentation.
 - **Leave parts of the documentation out:** set `docs.exclude` in the config (examples are in the file), then `scopecraft vault sync`.
@@ -449,9 +492,10 @@ Reasons in the proxy log (`reason=...`) and what to do:
 
 - `no_project_id`, `unknown_project`, `invalid_project_id`, `project_missing`, `project_invalid`, `project_id_mismatch`, `registry_unusable`: the proxy could not tell which project the request came from, so it answers locally and never uses the cloud. Run `scopecraft init` in the project folder again, then `scopecraft doctor`.
 - `allow_cloud_false`, `cloud_disabled`: the cloud is off for this project or for everything. That is your setting, not an error.
-- `cloud_no_key`: the proxy window has no key. Stop the proxy, run the `export` line from step 8 in that window, and start it again.
+- `cloud_no_key`: the proxy has no key. Its window says why when it starts (no Keychain item, or the macOS prompt was denied or not answered). Store the key as in step 6, stop the proxy (Ctrl + C) and start it again, then click **Allow**.
 - `no_allowed_model`: the project's `allowedCloudModels` setting leaves no model to use.
 - `trigger_disabled`: `/cloud` was used, but asking for the cloud is turned off in `cloud.triggers`.
+- `settings_weakened`: since the proxy started, the project's settings or its redaction profile were changed in a way that hides less (for example the project is no longer confidential, the cloud was turned on, or a name was removed from the profile). The proxy blocks the cloud for that project so nobody, including the assistant, can loosen it unnoticed. If you made the change, stop the proxy (Ctrl + C) and start it again; if you did not, undo it.
 - `too_large_minute`, `day_limit`, `limit_wait_timeout`, `cloud_too_large`, `cloud_rate_limited`: the request does not fit the free plan's limits. Continue locally, or try later.
 - `approval_denied`, `approval_timeout`, `approval_error`: you said no, did not answer in time, or the approval could not be asked. Nothing was sent.
 - `redaction_map_not_ignored`: the project's list of hidden names could be saved into git. Add a line `.scopecraft/` to the project's `.gitignore` file.
@@ -662,7 +706,8 @@ open -e ~/.zshrc
 (If one says it does not exist, skip it.) In TextEdit, delete only these lines, if you see them, and save with **Cmd + S**:
 
 - a line containing `brew shellenv`, and an empty line just above it;
-- a line starting with `# Created by` that mentions `pipx`, and the line right after it containing `.local/bin`.
+- a line starting with `# Created by` that mentions `pipx`, and the line right after it containing `.local/bin`;
+- if you did the optional step at the end of step 11: the line `# Scopecraft: no OpenCode model list download` and the two `export OPENCODE_DISABLE_...` lines after it. Also run `launchctl unsetenv OPENCODE_DISABLE_FREE_MODELS` and `launchctl unsetenv OPENCODE_DISABLE_MODELS_FETCH`.
 
 Leave every other line alone. If a file did not exist before you started and is now empty, you can delete it (for example `rm ~/.zprofile`).
 

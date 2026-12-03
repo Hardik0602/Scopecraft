@@ -42,7 +42,14 @@ from scopecraft.vault.convert import (
     render_note,
     rewrite_links,
 )
-from scopecraft.vault.gitops import GitError, ensure_branch, update_clone
+from scopecraft.vault.gitops import (
+    GitError,
+    clone_commit,
+    ensure_branch,
+    prune_old_commits,
+    shallow_commits,
+    update_clone,
+)
 from scopecraft.vault.index import IndexSummary, SearchIndexError, locate, update_docs_index
 from scopecraft.vault.layout import (
     LLMS_FILE_NAME,
@@ -305,9 +312,21 @@ def sync_vault(
         say(f"Fetching branch {layout.branch} of {layout.repo} ...")
         try:
             ensure_branch(layout.repo, layout.branch)
+            previous = clone_commit(layout.clone_dir)
             commit = update_clone(layout.repo, layout.branch, layout.clone_dir)
         except GitError as exc:
             raise VaultError(f"{exc}\nThe vault was not changed.") from None
+        # Old commits would stay in the clone forever (about 90 MB per republish).
+        # A clone left with several commits by an earlier version is pruned too.
+        prune_note = ""
+        if (previous is not None and previous != commit) or shallow_commits(layout.clone_dir) > 1:
+            try:
+                prune_old_commits(layout.clone_dir)
+            except GitError as exc:
+                prune_note = (
+                    f"the docs clone kept its previous commit ({exc}); it works but uses "
+                    "more disk space, and the next sync tries again"
+                )
         source_root = layout.clone_dir / SOURCE_ROOT
         if not is_real_dir(source_root):
             raise VaultError(
@@ -328,7 +347,7 @@ def sync_vault(
             ignored=scan.ignored,
             skipped_empty=scan.skipped_empty,
             skipped_unreadable=scan.skipped_unreadable,
-            notices=list(scan.notices),
+            notices=list(scan.notices) + ([prune_note] if prune_note else []),
         )
         if docs.include_now_sdk_explain:
             summary.notices.append(

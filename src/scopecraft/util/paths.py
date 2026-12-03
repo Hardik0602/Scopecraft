@@ -10,6 +10,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from scopecraft.util import childenv
+
 #: Environment variable that overrides the global config file location.
 CONFIG_ENV_VAR = "SCOPECRAFT_CONFIG"
 
@@ -54,6 +56,19 @@ def registry_path() -> Path:
     return scopecraft_home() / "projects.json"
 
 
+def is_global_folder(project_dir: str | os.PathLike[str]) -> bool:
+    """True when `project_dir`'s `.scopecraft` folder is the global one (`~/.scopecraft`).
+
+    The home folder holds Scopecraft's global settings there, so it is never a
+    project: doctor skips it and `init` refuses it (M9; doctor run in the home folder
+    used to report a failed project and suggest `scopecraft init` there).
+    """
+    try:
+        return (expand(project_dir) / PROJECT_DIR_NAME).resolve() == scopecraft_home().resolve()
+    except OSError:
+        return False
+
+
 def project_file(project_dir: str | os.PathLike[str]) -> Path:
     """Return `<project_dir>/.scopecraft/project.json`."""
     return expand(project_dir) / PROJECT_DIR_NAME / PROJECT_FILE_NAME
@@ -90,7 +105,9 @@ def git_work_tree(path: str | os.PathLike[str]) -> Path | None:
         folder = folder.parent
     try:
         result = subprocess.run(
-            [git, "-C", str(folder), "rev-parse", "--show-toplevel"],
+            # The folder's repo config must not start a program here (threat review F1).
+            [git, *childenv.PROJECT_GIT_OPTIONS, "-C", str(folder), "rev-parse", "--show-toplevel"],
+            env=childenv.child_env(),
             capture_output=True,
             text=True,
             timeout=GIT_TIMEOUT_SECONDS,

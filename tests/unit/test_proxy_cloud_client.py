@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -233,7 +234,7 @@ async def test_401_names_the_variable_never_the_key() -> None:
     with pytest.raises(UpstreamError) as exc:
         await client.complete(PAYLOAD, (MAIN, FB1), 100)
     assert exc.value.kind == "cloud_key_rejected"
-    assert "GROQ_API_KEY" in exc.value.message and FAKE_KEY not in exc.value.message
+    assert "Keychain item 'groq'" in exc.value.message and FAKE_KEY not in exc.value.message
     assert len(provider.requests) == 1
 
 
@@ -326,7 +327,7 @@ async def test_no_key_sends_nothing() -> None:
     assert client.key_present is False
     with pytest.raises(UpstreamError) as exc:
         await client.complete(PAYLOAD, (MAIN,), 100)
-    assert exc.value.kind == "cloud_no_key" and "GROQ_API_KEY" in exc.value.message
+    assert exc.value.kind == "cloud_no_key" and "Keychain item 'groq'" in exc.value.message
     assert provider.requests == [] and client.limiter.usage().requests_last_day == 0
 
 
@@ -516,3 +517,87 @@ async def test_provider_413_is_too_large_and_tries_no_fallback() -> None:
     )
     assert len(provider.requests) == 1 and clock.slept == []
     assert client.limiter.usage().tokens_last_day == 0  # a refused send used no tokens
+
+
+async def test_provider_account_ids_are_hidden_from_error_messages() -> None:
+    """M9 error-message review: Groq's 413 names the user's organization id; the agent
+    (and the next request's history) gets the message without it."""
+    from scopecraft.proxy.cloud_client import provider_excerpt
+    from scopecraft.redaction.mapping import looks_like_placeholder
+
+    text = (
+        "Request too large for model `openai/gpt-oss-120b` in organization "
+        "`org_01kfakeacme0000000000000` service tier `on_demand` on tokens per minute "
+        "(TPM): Limit 8000, Requested 10927. Request id req_01FAKE9999zz; user_fakeuser01."
+    )
+    excerpt = provider_excerpt(httpx.Response(413, json={"error": {"message": text}}))
+    assert "org_01kfakeacme" not in excerpt and "req_01FAKE" not in excerpt
+    assert "user_fakeuser01" not in excerpt
+    assert "org_<hidden>" in excerpt and "req_<hidden>" in excerpt
+    assert "Limit 8000, Requested 10927" in excerpt  # the useful part stays
+    assert "openai/gpt-oss-120b" in excerpt and "on_demand" in excerpt
+    assert not looks_like_placeholder("org_<hidden>")
+
+
+# --- the key from the macOS Keychain (M9, F7) -----------------------------------------
+
+
+def _fake_security(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
+    tool = tmp_path / "fake-security"
+    tool.write_text("#!/bin/sh\n" + body)
+    tool.chmod(0o755)
+    monkeypatch.setattr("scopecraft.proxy.cloud_client.find_security", lambda: str(tool))
+
+
+@pytest.mark.parametrize(
+    ("body", "key", "problem"),
+    [
+        (f"echo {FAKE_KEY}\n", FAKE_KEY, ""),
+        ("exit 44\n", None, "there is no Keychain item with service 'groq'"),
+        ("exit 51\n", None, "access denied or the prompt was cancelled"),
+        ("echo\n", None, "is empty or holds more than one word"),
+        ("echo two words\n", None, "is empty or holds more than one word"),
+    ],
+)
+def test_read_keychain_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, key: str | None, problem: str
+) -> None:
+    from scopecraft.proxy.cloud_client import read_keychain_key
+
+    _fake_security(tmp_path, monkeypatch, body)
+    got, why = read_keychain_key("groq")
+    assert got == key
+    assert problem in why and FAKE_KEY not in why
+
+
+def test_an_unanswered_keychain_prompt_times_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scopecraft.proxy.cloud_client import read_keychain_key
+
+    _fake_security(tmp_path, monkeypatch, "sleep 5\n")
+    assert read_keychain_key("groq", timeout=0.3) == (
+        None,
+        "the Keychain prompt was not answered within 0.3 s",
+    )
+
+
+def test_no_keychain_tool_means_no_key() -> None:
+    """The shared test setup removes the tool, so no test reads the real Keychain."""
+    from scopecraft.proxy.cloud_client import load_key
+
+    loaded = load_key(CloudConfig())
+    assert (loaded.key, loaded.source) == (None, "none")
+    assert "not available here" in loaded.notes[0]
+
+
+def test_the_variable_is_ignored_while_the_keychain_is_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scopecraft.proxy.cloud_client import load_key
+
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_FAKEenv000000000000000000000000000000000000000000000")
+    _fake_security(tmp_path, monkeypatch, "exit 44\n")
+    loaded = load_key(CloudConfig())
+    assert loaded.key is None  # no fallback to the readable environment
+    assert any("is set in this terminal; it is not used" in note for note in loaded.notes)

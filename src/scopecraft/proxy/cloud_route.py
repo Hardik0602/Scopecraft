@@ -25,7 +25,7 @@ import asyncio
 import json
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -41,9 +41,10 @@ from scopecraft.proxy.cloud import (
     prepare_cloud,
     restore_reply,
 )
-from scopecraft.proxy.cloud_client import Attempt, CloudClient, read_key
+from scopecraft.proxy.cloud_client import Attempt, CloudClient, key_label, read_key
 from scopecraft.proxy.limits import CloudLimiter, LimitRefused
 from scopecraft.proxy.router import RequestContext
+from scopecraft.proxy.settings_guard import WEAKENED_CODE, SettingsGuard
 from scopecraft.proxy.upstream import UpstreamError
 from scopecraft.redaction.engine import RedactionBlocked
 from scopecraft.util.logging import VOCABULARY, FieldValue, log_event
@@ -115,6 +116,8 @@ class CloudRuntime:
     limiter: CloudLimiter
     approvals: ApprovalQueue
     inflight: InFlight
+    # Each project's safety settings as first seen while the proxy runs (F2).
+    settings: SettingsGuard = field(default_factory=SettingsGuard)
 
     @classmethod
     def build(
@@ -127,9 +130,10 @@ class CloudRuntime:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] = time.monotonic,
     ) -> CloudRuntime:
-        """Build the runtime. The key comes from `cloud.apiKeyEnv` unless given."""
+        """Build the runtime. `scopecraft proxy start` passes the key (`load_key`); without
+        one, it comes from `cloud.apiKeyEnv` only when the Keychain is not configured."""
         cloud = config.cloud
-        if key is None and read_env_key:
+        if key is None and read_env_key and not cloud.api_key_keychain_service:
             key = read_key(cloud)
         limiter = CloudLimiter(cloud, clock=clock, sleep=sleep)
         client = CloudClient(cloud, limiter, key=key, transport=transport, sleep=sleep)
@@ -154,6 +158,7 @@ async def cloud_status_payload(config: GlobalConfig, runtime: CloudRuntime) -> d
         "provider": cloud.provider,
         "models": list(cloud.models),
         "keyVariable": cloud.api_key_env,
+        "keySource": key_label(cloud),
         "keyPresent": runtime.client.key_present,
         "requireApproval": cloud.require_approval,
         "approvalMode": cloud.approval_mode,
@@ -237,13 +242,23 @@ async def _work(
         "est_tokens": prepared.est_tokens,
     }
     start = time.monotonic()
+    sending: float | None = None  # when the provider part began (after approval)
+
+    def ms_since(moment: float) -> int:
+        return int((time.monotonic() - moment) * 1000)
 
     def log(**more: FieldValue) -> None:
-        latency = int((time.monotonic() - start) * 1000)
-        log_event("cloud_call", **{**fields, **more, "latency_ms": latency})
+        # latency_ms is the whole work; approval_ms the user's part of it, provider_ms
+        # everything after approval: waiting for the plan's per-minute limits, then the
+        # cloud call with its retries and fallbacks (None when nothing was sent).
+        timing: dict[str, FieldValue] = {"latency_ms": ms_since(start)}
+        timing["approval_ms"] = fields.get("approval_ms")
+        timing["provider_ms"] = ms_since(sending) if sending is not None else None
+        log_event("cloud_call", **{**fields, **more, **timing})
 
     outcome = await runtime.approvals.ask(info)
     fields["approval"] = outcome
+    fields["approval_ms"] = ms_since(start)
     if outcome not in {"approved", "skipped_by_config"}:
         code = _APPROVAL_CODES[outcome]
         message = {
@@ -261,7 +276,7 @@ async def _work(
     # `allowCloud: false`, or a model removed from `allowedCloudModels`), so check them
     # again right before anything is sent, and send only to models still allowed.
     try:
-        block, allowed_now = recheck()
+        block, allowed_now = await asyncio.to_thread(recheck)  # reads files: off the loop
     except Exception:
         block, allowed_now = "project_invalid", ()
     if not block and allowed_now is not None:
@@ -280,6 +295,7 @@ async def _work(
         log(status=403, reason=block)
         return
 
+    sending = time.monotonic()
     try:
         if not stream:
             reply = await runtime.client.complete(prepared.payload, models, prepared.est_tokens)
@@ -386,6 +402,14 @@ async def run_cloud(
             403, f"cloud request blocked by redaction: {exc}", exc.reason, headers
         )
 
+    # Judge the profile this payload was really redacted with, not another read of the
+    # file: one swapped between reads must not pass (M9 security review, finding 1).
+    checked = await asyncio.to_thread(runtime.settings.check, config, ctx.project, prepared.profile)
+    if checked is not None and checked.weakened:
+        done(403, reason=WEAKENED_CODE)
+        return error_response(403, checked.block_message(), WEAKENED_CODE, headers)
+    settings_lines = checked.approval_lines() if checked is not None else ()
+
     try:
         runtime.limiter.check_size(prepared.est_tokens)
     except LimitRefused as exc:
@@ -401,6 +425,7 @@ async def run_cloud(
         est_tokens=prepared.est_tokens,
         counts=dict(prepared.counts),
         payload=prepared.payload,
+        settings=settings_lines,
     )
     log_base: dict[str, FieldValue] = {
         "project": ctx.project_id,

@@ -52,8 +52,9 @@ from scopecraft.redaction.engine import (
     restore_response,
 )
 from scopecraft.redaction.mapping import RedactionMap
+from scopecraft.redaction.profile import RedactionProfile
 from scopecraft.redaction.stream import ChunkRestorer
-from scopecraft.util import paths
+from scopecraft.util import childenv, paths
 
 #: Seconds `git check-ignore` may take before the check fails closed.
 GIT_CHECK_SECONDS = 10
@@ -81,6 +82,8 @@ class PreparedCloud:
     # The prompt estimate times `cloud.tokenEstimateFactor`: what the limiter reserves.
     est_tokens: int
     digest: str
+    # The profile the payload was redacted with (see RedactionResult.profile).
+    profile: RedactionProfile | None = None
 
 
 def check_map_ignored(effective: EffectiveConfig) -> None:
@@ -102,7 +105,18 @@ def check_map_ignored(effective: EffectiveConfig) -> None:
         raise blocked
     try:
         result = subprocess.run(
-            [git, "-C", str(repo), "check-ignore", "-q", "--", str(path)],
+            # The repo's own config must not start a program here (threat review F1).
+            [
+                git,
+                *childenv.PROJECT_GIT_OPTIONS,
+                "-C",
+                str(repo),
+                "check-ignore",
+                "-q",
+                "--",
+                str(path),
+            ],
+            env=childenv.child_env(),
             capture_output=True,
             timeout=GIT_CHECK_SECONDS,
             check=False,
@@ -139,6 +153,7 @@ def prepare_sync(body: dict[str, Any], effective: EffectiveConfig) -> PreparedCl
         counts=result.counts,
         est_tokens=est,
         digest=payload_digest(project_id, payload, result.mapping.fingerprint()),
+        profile=result.profile,
     )
 
 

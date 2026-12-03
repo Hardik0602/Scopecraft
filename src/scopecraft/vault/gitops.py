@@ -14,6 +14,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from scopecraft.util import childenv
+
 #: Seconds to wait for `git ls-remote` (a small request). Clone and fetch have no
 #: timeout because the first clone is ~400 MB; the user can stop them with Ctrl-C.
 LS_REMOTE_TIMEOUT_SECONDS = 60
@@ -28,7 +30,7 @@ class GitError(Exception):
 
 def _git_env() -> dict[str, str]:
     """Environment for git: never prompt for credentials, stable English messages."""
-    env = dict(os.environ)
+    env = childenv.child_env()  # never the cloud key (threat review F1)
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["LC_ALL"] = "C"
     return env
@@ -91,6 +93,41 @@ def ensure_branch(repo: str, branch: str) -> None:
 def head_commit(clone_dir: Path) -> str:
     """The commit checked out in `clone_dir`."""
     return run_git(["rev-parse", "HEAD"], cwd=clone_dir).stdout.strip()
+
+
+def clone_commit(clone_dir: Path) -> str | None:
+    """The commit checked out in `clone_dir`, or None when there is no usable clone."""
+    if not (clone_dir / ".git").is_dir():
+        return None
+    try:
+        return head_commit(clone_dir)
+    except GitError:
+        return None
+
+
+def shallow_commits(clone_dir: Path) -> int:
+    """How many commits the clone's `.git/shallow` file lists (1 after a clean prune)."""
+    try:
+        return len((clone_dir / ".git" / "shallow").read_text(encoding="ascii").split())
+    except (OSError, UnicodeDecodeError):
+        return 0
+
+
+def prune_old_commits(clone_dir: Path) -> None:
+    """Drop every commit but the checked-out one, so the clone does not grow (M9).
+
+    `git fetch --depth 1` adds the new commit's objects and keeps the old ones: the
+    clone's `refs/remotes/origin/<branch>` (a fetch from an explicit URL never moves
+    it), `ORIG_HEAD` and the reflog still point at the old commit, so `git gc` alone
+    keeps it. Measured on the brazil clone: +11 MB for an upstream change to 5,000
+    notes, back to 86 MB after this, in about 1 s. Raises GitError on failure.
+    """
+    remotes = run_git(["for-each-ref", "--format=%(refname)", "refs/remotes"], cwd=clone_dir)
+    for ref in remotes.stdout.split():
+        run_git(["update-ref", "-d", ref], cwd=clone_dir)
+    run_git(["update-ref", "-d", "ORIG_HEAD"], cwd=clone_dir)  # no error when absent
+    run_git(["reflog", "expire", "--expire=now", "--all"], cwd=clone_dir)
+    run_git(["gc", "--quiet", "--prune=now"], cwd=clone_dir)
 
 
 def _origin_url(clone_dir: Path) -> str:

@@ -233,6 +233,12 @@ def initialize(
     root = paths.expand(project_dir)
     if not root.is_dir():
         raise InitError(f"project folder {root} does not exist")
+    if paths.is_global_folder(root):
+        raise InitError(
+            f"{root} is your home folder: its .scopecraft folder holds Scopecraft's global "
+            "settings, so it cannot also be a project; run `scopecraft init` in a project "
+            "folder (for example ~/acme-widgets)"
+        )
     previous = existing_project(root)
     project_id = _pick_id(previous, root, id_token)
 

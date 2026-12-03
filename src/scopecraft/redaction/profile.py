@@ -20,6 +20,7 @@ from pydantic import Field, ValidationError, field_validator, model_validator
 from scopecraft.config.loader import Problem, problems_from_validation
 from scopecraft.config.models import ConfigModel
 from scopecraft.redaction.mapping import looks_like_placeholder
+from scopecraft.util.fsutil import read_small_file
 
 EXAMPLE_PROFILE_NAME = "redaction/default.example.yaml"
 
@@ -215,7 +216,7 @@ def _hide_unknown_key(problem: Problem, loc: tuple[int | str, ...]) -> Problem:
 def load_profile(path: Path) -> RedactionProfile:
     """Load and validate the profile at `path`. Raises ProfileError on any problem."""
     try:
-        text = path.read_text(encoding="utf-8")
+        text = read_small_file(path).decode("utf-8")  # never blocks (M9 review 3)
     except FileNotFoundError:
         raise ProfileError(
             path,
