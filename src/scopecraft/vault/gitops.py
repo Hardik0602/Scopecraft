@@ -141,10 +141,22 @@ CLONE_MARKER = "scopecraft-docs-clone"
 
 
 def _mark_as_ours(clone_dir: Path) -> None:
-    (clone_dir / ".git" / CLONE_MARKER).write_text(
-        "This clone is managed by `scopecraft vault sync`; local changes are overwritten.\n",
-        encoding="utf-8",
-    )
+    """Write the marker; a failure (read-only `.git`, full disk) is a GitError, not a trace.
+
+    It runs before any fetch or reset of an adopted clone, and inside the temporary
+    folder of a new one, so a failure changes nothing (M9 security review 5, finding 3).
+    """
+    try:
+        (clone_dir / ".git" / CLONE_MARKER).write_text(
+            "This clone is managed by `scopecraft vault sync`; local changes are overwritten.\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        raise GitError(
+            f"cannot mark {clone_dir} as Scopecraft's docs clone ({exc.__class__.__name__}: "
+            f"{exc.strerror or 'write failed'}); nothing was changed. Check that the folder "
+            "is writable and the disk is not full"
+        ) from None
 
 
 def _check_ours(repo: str, clone_dir: Path) -> None:

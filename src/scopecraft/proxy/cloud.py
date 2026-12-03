@@ -52,7 +52,7 @@ from scopecraft.redaction.engine import (
     redact_for_cloud,
     restore_response,
 )
-from scopecraft.redaction.mapping import RedactionMap
+from scopecraft.redaction.mapping import RedactionMap, allowed_map_folder, map_inside
 from scopecraft.redaction.profile import RedactionProfile
 from scopecraft.redaction.stream import ChunkRestorer
 from scopecraft.util import childenv, paths
@@ -94,17 +94,23 @@ def check_map_inside_project(effective: EffectiveConfig) -> None:
     The map holds every confidential original seen in the project, in plain text. The
     agent can edit `redactionMapPath` in project.json; without this it could move the map
     into a cloud-synced folder or anywhere else it can read (M9 security review 4,
-    finding 2). `scopecraft init` writes `./.scopecraft/redaction.map.json`.
+    finding 2). A `.scopecraft` folder that is itself a link is refused too (review 5,
+    finding 1). `scopecraft init` writes `./.scopecraft/redaction.map.json`.
+    `redact_for_cloud` checks again under the map lock, right before writing.
     """
     path = effective.redaction_map
     root = effective.project.root
     if path is None or root is None:
         return  # an unidentified project is blocked by redaction itself
-    allowed = (root / PROJECT_DIR).resolve()
     try:
-        inside = path.resolve().is_relative_to(allowed)
+        allowed = allowed_map_folder(root)
     except (OSError, RuntimeError):  # a link loop, an unreadable folder
+        allowed = root / PROJECT_DIR
         inside = False
+    else:
+        # `.scopecraft` itself must not be a link: the map would resolve to wherever it
+        # points and still look inside (M9 security review 5, finding 1).
+        inside = map_inside(path, allowed)
     if not inside:
         raise RedactionBlocked(
             REASON_MAP_OUTSIDE_PROJECT,

@@ -290,3 +290,16 @@ The new test module imports names that did not exist at `a73aaa6`, so it cannot 
 | 5 | info | `forget_key` stops only child processes; in environment-variable mode the key stays readable with `ps -E` | **Fixed (docs):** `config.example.yaml` and guide §7.3 say the key stays readable with `ps -E` in that mode |
 | 6 | info | `constraints.txt` has no hashes | Ideas list (already) |
 | 7 | nit | `TerminalApprover._after_log_line` reads `_current` and `_reprompt_due` from other threads without a lock (worst case one extra or missing reprompt line) | Open |
+
+## 14. Fifth security review (fresh session, 2026-12-03, `34e9e81..6078e51`, the fourth-review fixes)
+
+`/security-review 34e9e81..HEAD` (2142 passed, 1 old skip there): **no blocking finding**; checklist items 1 to 4 and 9 to 11 hold (9 and 11 stronger), the rest outside the diff; no weakened test. The user chose to fix 1 to 3 (2026-12-03):
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| 1 | low | `check_map_inside_project` compared against the *resolved* `.scopecraft`, so a `.scopecraft` folder that is itself a link (e.g. into iCloud) passed. Related: a project under an iCloud-synced `~/Desktop` or `~/Documents` has its map synced | **Fixed:** the allowed folder is `<resolved project root>/.scopecraft`, so a linked `.scopecraft` resolves elsewhere and blocks (`redaction_map_outside_project`); a project root reached through a link is still fine. Doctor WARNs when the map looks cloud-synced (same test as the mind map). `tests/unit/test_review5_fixes.py::test_a_linked_scopecraft_folder_blocks`, `::test_a_project_reached_through_a_link_is_fine`, `::test_doctor_warns_about_a_map_in_a_synced_folder` |
+| 2 | low | The location check ran before the map lock; a folder swapped for a link in between would get the map written outside the project | **Fixed:** `open_map(..., inside=)` checks again after creating the folder, after taking the lock and right before writing (`MapOutsideProjectError` → `redaction_map_outside_project`). `::test_a_map_folder_swapped_for_a_link_is_refused_before_writing`, `::test_a_swap_while_the_map_is_open_is_refused_at_write_time`. A swap in the microseconds between that check and `write_atomic` remains possible; a process able to do it can read the map anyway |
+| 3 | nit | A failed clone-marker write (read-only `.git`, full disk) escaped as `OSError`, so a stack trace | **Fixed:** `_mark_as_ours` raises `GitError` with the reason; nothing is fetched, reset or left behind. `::test_a_new_clone_whose_marker_cannot_be_written_is_a_git_error`, `::test_an_old_clone_whose_marker_cannot_be_written_is_left_as_it_was` |
+| 4 | info | A user's own clone of exactly `docs.repo`, placed at `<clonePath>/<branch>`, is still adopted and reset | Accepted in D21 |
+
+Each test above (except the "reached through a link" one, which guards against over-blocking) fails on `6078e51`.

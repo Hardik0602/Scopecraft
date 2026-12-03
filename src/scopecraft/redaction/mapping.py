@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from scopecraft.util.fsutil import write_atomic
+from scopecraft.util.paths import PROJECT_DIR_NAME
 
 #: Placeholder kinds, in the order they are documented.
 KINDS: tuple[str, ...] = (
@@ -82,6 +83,39 @@ class MappingError(Exception):
 
     Messages name the file and the problem, never an original value.
     """
+
+
+class MapOutsideProjectError(MappingError):
+    """The map, or a folder on its way, now resolves outside the project's `.scopecraft/`."""
+
+
+def allowed_map_folder(root: Path) -> Path:
+    """The only folder a project's map may resolve into: `<real project root>/.scopecraft`.
+
+    The root is resolved (a project reached through a link is fine), but `.scopecraft`
+    itself is not: if it is a link (for example into an iCloud folder), a map inside it
+    resolves elsewhere and is refused (M9 security review 5, finding 1).
+    """
+    return root.resolve() / PROJECT_DIR_NAME
+
+
+def map_inside(path: Path, allowed: Path) -> bool:
+    """True when `path`, after resolving every link, is inside `allowed`.
+
+    A link loop or an unreadable folder counts as outside (fail closed).
+    """
+    try:
+        return path.resolve().is_relative_to(allowed)
+    except (OSError, RuntimeError):
+        return False
+
+
+def _require_inside(path: Path, allowed: Path | None) -> None:
+    if allowed is not None and not map_inside(path, allowed):
+        raise MapOutsideProjectError(
+            f"redaction map {path} now resolves outside {allowed}/ (a folder on its way was "
+            "replaced by a link); nothing was written and nothing was sent"
+        )
 
 
 def make_placeholder(kind: str, number: int) -> str:
@@ -274,17 +308,28 @@ _LOCK_POLL_SECONDS = 0.05
 
 
 @contextlib.contextmanager
-def open_map(path: Path, *, timeout: float | None = None) -> Iterator[RedactionMap]:
+def open_map(
+    path: Path, *, timeout: float | None = None, inside: Path | None = None
+) -> Iterator[RedactionMap]:
     """Lock the project's map, yield it, and save it if new entries were added.
 
     The lock (`<map>.lock`, `fcntl`) serialises concurrent requests for one project
     so two requests never number the same original differently. With `timeout`
     a request waits at most that many seconds for the lock. If the body raises,
     nothing is saved. Any read, lock or write failure raises MappingError.
+
+    With `inside` (see `allowed_map_folder`), the map's location is checked again
+    after its folder is created, after the lock is taken and right before the write,
+    so a folder swapped for a link after the cloud route's first check is refused
+    with MapOutsideProjectError (M9 security review 5, finding 2).
     """
     lock_path = path.with_name(path.name + ".lock")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise MappingError(f"cannot lock redaction map {path} ({exc.__class__.__name__})") from None
+    _require_inside(path, inside)
+    try:
         fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     except OSError as exc:
         raise MappingError(f"cannot lock redaction map {path} ({exc.__class__.__name__})") from None
@@ -295,9 +340,11 @@ def open_map(path: Path, *, timeout: float | None = None) -> Iterator[RedactionM
             raise MappingError(
                 f"cannot lock redaction map {path} ({exc.__class__.__name__})"
             ) from None
+        _require_inside(path, inside)
         mapping = read_map(path)
         yield mapping
         if mapping.dirty:
+            _require_inside(path, inside)
             write_map(path, mapping)
             mapping.dirty = False
     finally:

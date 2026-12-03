@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
@@ -46,6 +47,7 @@ from scopecraft.proxy.cloud import check_map_ignored, check_map_inside_project
 from scopecraft.proxy.cloud_client import key_label
 from scopecraft.redaction.engine import RedactionBlocked
 from scopecraft.redaction.profile import EXAMPLE_PROFILE_NAME, ProfileError, load_profile
+from scopecraft.state.mindmap.location import cloud_sync_reason
 from scopecraft.util import childenv, paths
 from scopecraft.util.timeutil import parse_iso_utc
 from scopecraft.vault.index import (
@@ -678,9 +680,13 @@ def check_project_and_profile(config: GlobalConfig, project_dir: Path) -> list[C
     return checks
 
 
-def check_redaction_map(effective: EffectiveConfig) -> Check:
+def check_redaction_map(
+    effective: EffectiveConfig, *, sync_reason: Callable[[Path], str | None] = cloud_sync_reason
+) -> Check:
     """The proxy blocks the cloud route while the map could be committed (M6); say so
-    here, before a `/cloud` request fails."""
+    here, before a `/cloud` request fails. A map in a cloud-synced folder (the project
+    under an iCloud-synced ~/Desktop, say) is only warned about: the project's own code
+    is synced there too (M9 security review 5)."""
     name = "redaction map"
     path = effective.redaction_map
     if path is None:
@@ -706,6 +712,15 @@ def check_redaction_map(effective: EffectiveConfig) -> Check:
             f"{path} is inside the git working tree {repo} and git does not ignore it, so "
             "the proxy blocks this project's cloud requests (redaction_map_not_ignored)",
             f"add '.scopecraft/' to {repo}/.gitignore",
+        )
+    reason = sync_reason(path)
+    if reason is not None:
+        return Check(
+            name,
+            Status.WARN,
+            f"{path} looks cloud-synced ({reason}); the map holds every confidential name "
+            "in plain text, so a synced copy leaves this Mac",
+            "move the project out of the synced folder, or turn off syncing for it",
         )
     return Check(name, Status.OK, f"{path} cannot be committed (git-ignored or not in a repo)")
 

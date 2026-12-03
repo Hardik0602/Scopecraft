@@ -31,8 +31,10 @@ from scopecraft.redaction import secrets as secret_patterns
 from scopecraft.redaction.mapping import (
     ESCAPED_PLACEHOLDER_RE,
     PLACEHOLDER_RE,
+    MapOutsideProjectError,
     MappingError,
     RedactionMap,
+    allowed_map_folder,
     is_placeholder,
     looks_like_placeholder,
     make_placeholder,
@@ -863,7 +865,9 @@ def redact_for_cloud(
         profile = profile_for(effective)
         # Everything that can fail runs inside the block, so the map is saved only
         # when the whole request was redacted.
-        with open_map(effective.redaction_map, timeout=lock_timeout) as mapping:
+        root = effective.project.root
+        inside = allowed_map_folder(root) if root is not None else None
+        with open_map(effective.redaction_map, timeout=lock_timeout, inside=inside) as mapping:
             payload = redact_payload(body, profile, mapping)
             sent = {
                 m.group(0) for m in PLACEHOLDER_RE.finditer(json.dumps(payload, ensure_ascii=False))
@@ -875,6 +879,8 @@ def redact_for_cloud(
         return result
     except RedactionBlocked:
         raise
+    except MapOutsideProjectError as exc:
+        raise RedactionBlocked(REASON_MAP_OUTSIDE_PROJECT, str(exc)) from None
     except MappingError as exc:
         raise RedactionBlocked(REASON_MAP, str(exc)) from None
     except Exception as exc:  # fail closed on anything unexpected
