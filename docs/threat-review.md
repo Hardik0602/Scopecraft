@@ -303,3 +303,17 @@ The new test module imports names that did not exist at `a73aaa6`, so it cannot 
 | 4 | info | A user's own clone of exactly `docs.repo`, placed at `<clonePath>/<branch>`, is still adopted and reset | Accepted in D21 |
 
 Each test above (except the "reached through a link" one, which guards against over-blocking) fails on `6078e51`.
+
+## 15. Sixth security review (fresh session, 2026-12-03, `6078e51..fd2be30`, the fifth-review fixes)
+
+`/security-review 6078e51..HEAD` (2149 passed, 1 old skip there): **no blocking finding**; checklist items 1 to 4 and 9 to 11 hold (9 stronger), the rest outside the diff; no weakened test. The user chose "fix all you can" (2026-12-03):
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| 1 | low | After the last location check, `write_atomic` still went by path: a folder swapped for a link in that gap got the map written outside (§14 #2 had accepted this) | **Fixed:** `open_map` walks from the project's real `.scopecraft` and opens (creating if missing) each folder with `O_NOFOLLOW`, then locks, reads and writes the map only through that folder handle (`openat`/`renameat`, temp file `O_EXCL`, mode 0600). A link met on the walk raises `MapOutsideProjectError`. The path-based `write_map` is removed; the fail-closed test `test_redaction_payload.py::test_any_internal_error_blocks_and_saves_nothing` now injects into `_read_map_at` and `_write_map_at`. `tests/unit/test_review6_fixes.py::test_a_swap_after_the_last_check_cannot_redirect_the_write` (on `fd2be30` the map landed outside), `::test_a_swap_before_the_folder_walk_is_refused` (on `fd2be30` the lock file landed outside). What remains: a process that renames the real folder out of the project moves the map with it, which it could do to the map file anyway |
+| 2 | nit | The block message and doctor's hint said to reset `redactionMapPath` even when `.scopecraft` is a link | **Fixed:** both say to replace the link with a real `.scopecraft` folder. `::test_a_linked_scopecraft_folder_gets_the_right_fix`, `::test_a_map_path_outside_still_gets_the_redaction_map_path_fix` |
+| 3 | nit | `open_map` created folders before its first check, so empty folders could appear outside | **Fixed:** check first, then create folders only through the walk. `::test_no_folder_is_created_outside_before_the_check` |
+| 4 | nit | `open_map(inside=None)` skipped the check; `redact_for_cloud` passed `None` for a project without a root | **Fixed:** `inside` is required; a project without a root is `redaction_no_project`. `::test_open_map_requires_the_project_folder` |
+| 5 | info | A hard link to the map in a synced folder is not detected | Not changed: the next save replaces the file (the hard link keeps the old copy), and a process that can make the link can copy the map |
+
+Each test above except `test_a_map_path_outside_still_gets_the_redaction_map_path_fix` (guards the old hint) fails on `fd2be30`.

@@ -339,7 +339,8 @@ def test_unwritable_map_blocks(tmp_path: Path) -> None:
         "scopecraft.redaction.engine.load_profile",
         "scopecraft.redaction.engine.placeholder_counts",
         "scopecraft.redaction.mapping.RedactionMap.placeholder_for",
-        "scopecraft.redaction.mapping.write_map",
+        "scopecraft.redaction.mapping._read_map_at",
+        "scopecraft.redaction.mapping._write_map_at",
         "scopecraft.redaction.secrets.find_secrets",
     ],
 )

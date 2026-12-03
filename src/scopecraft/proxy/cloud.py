@@ -41,6 +41,7 @@ import math
 import shutil
 import subprocess
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from scopecraft.config.loader import EffectiveConfig
@@ -105,20 +106,40 @@ def check_map_inside_project(effective: EffectiveConfig) -> None:
     try:
         allowed = allowed_map_folder(root)
     except (OSError, RuntimeError):  # a link loop, an unreadable folder
-        allowed = root / PROJECT_DIR
         inside = False
     else:
         # `.scopecraft` itself must not be a link: the map would resolve to wherever it
         # points and still look inside (M9 security review 5, finding 1).
         inside = map_inside(path, allowed)
     if not inside:
-        raise RedactionBlocked(
-            REASON_MAP_OUTSIDE_PROJECT,
-            f"redactionMapPath in project.json points outside the project's {PROJECT_DIR}/ "
-            f"folder ({path}); the map holds every confidential name in plain text, so it "
-            f"must stay at {allowed}/ (the default is ./{PROJECT_DIR}/redaction.map.json). "
-            "Nothing was sent",
+        raise RedactionBlocked(REASON_MAP_OUTSIDE_PROJECT, map_outside_message(effective))
+
+
+def scopecraft_folder_is_link(root: Path) -> bool:
+    """True when the project's `.scopecraft` is a link (it must be a real folder)."""
+    try:
+        return (root / PROJECT_DIR).is_symlink()
+    except OSError:
+        return False
+
+
+def map_outside_message(effective: EffectiveConfig) -> str:
+    """Why the map location is refused, and the fix that applies (review 6, finding 2)."""
+    path = effective.redaction_map
+    root = effective.project.root
+    if root is not None and scopecraft_folder_is_link(root):
+        return (
+            f"the project's {PROJECT_DIR} folder ({root / PROJECT_DIR}) is a link to another "
+            "folder, so the redaction map (every confidential name in plain text) would be "
+            f"written there; replace the link with a real {PROJECT_DIR} folder inside the "
+            "project (move its files back). Nothing was sent"
         )
+    return (
+        f"redactionMapPath in project.json points outside the project's {PROJECT_DIR}/ "
+        f"folder ({path}); the map holds every confidential name in plain text, so it "
+        f"must stay inside it (the default is ./{PROJECT_DIR}/redaction.map.json). "
+        "Nothing was sent"
+    )
 
 
 def check_map_ignored(effective: EffectiveConfig) -> None:

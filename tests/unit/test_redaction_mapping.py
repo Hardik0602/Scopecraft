@@ -17,7 +17,6 @@ from scopecraft.redaction.mapping import (
     make_placeholder,
     open_map,
     read_map,
-    write_map,
 )
 
 
@@ -48,7 +47,9 @@ def test_secrets_are_never_persisted(tmp_path: Path) -> None:
     assert not m.dirty
     m.placeholder_for("HOST", "acme-dev.service-now.example")
     path = tmp_path / "map.json"
-    write_map(path, m)
+    with open_map(path, inside=tmp_path.resolve()) as opened:
+        opened.placeholder_for("SECRET", "FAKE-p@ss-001")
+        opened.placeholder_for("HOST", "acme-dev.service-now.example")
     raw = path.read_text()
     assert "FAKE-p@ss-001" not in raw and "SECRET" not in raw
     again = read_map(path)
@@ -60,7 +61,7 @@ def test_secrets_are_never_persisted(tmp_path: Path) -> None:
 
 def test_map_file_is_private(tmp_path: Path) -> None:
     path = tmp_path / ".scopecraft" / "redaction.map.json"
-    with open_map(path) as m:
+    with open_map(path, inside=tmp_path.resolve()) as m:
         m.placeholder_for("TERM", "Acme Widgets")
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE((path.parent / "redaction.map.json.lock").stat().st_mode) == 0o600
@@ -68,16 +69,16 @@ def test_map_file_is_private(tmp_path: Path) -> None:
 
 def test_open_map_persists_across_opens(tmp_path: Path) -> None:
     path = tmp_path / "map.json"
-    with open_map(path) as m:
+    with open_map(path, inside=tmp_path.resolve()) as m:
         assert m.placeholder_for("TERM", "Acme Widgets") == "<TERM_1>"
-    with open_map(path) as m:
+    with open_map(path, inside=tmp_path.resolve()) as m:
         assert m.placeholder_for("TERM", "Project Bluebird") == "<TERM_2>"
         assert m.placeholder_for("TERM", "Acme Widgets") == "<TERM_1>"
 
 
 def test_open_map_saves_nothing_when_the_body_fails(tmp_path: Path) -> None:
     path = tmp_path / "map.json"
-    with pytest.raises(RuntimeError), open_map(path) as m:
+    with pytest.raises(RuntimeError), open_map(path, inside=tmp_path.resolve()) as m:
         m.placeholder_for("TERM", "Acme Widgets")
         raise RuntimeError("blocked")
     assert not path.exists()
@@ -110,7 +111,7 @@ def test_missing_map_is_empty(tmp_path: Path) -> None:
 def test_corrupt_map_blocks_and_is_not_overwritten(tmp_path: Path, content: str) -> None:
     path = tmp_path / "map.json"
     path.write_text(content)
-    with pytest.raises(MappingError) as exc, open_map(path) as m:
+    with pytest.raises(MappingError) as exc, open_map(path, inside=tmp_path.resolve()) as m:
         m.placeholder_for("TERM", "Acme Widgets")
     assert path.read_text() == content
     assert "Acme" not in str(exc.value)
@@ -120,11 +121,11 @@ def test_unwritable_map_raises(tmp_path: Path) -> None:
     folder = tmp_path / "ro"
     folder.mkdir()
     path = folder / "map.json"
-    with open_map(path):
+    with open_map(path, inside=tmp_path.resolve()):
         pass  # creates the lock file while writable
     folder.chmod(0o500)
     try:
-        with pytest.raises(MappingError), open_map(path) as m:
+        with pytest.raises(MappingError), open_map(path, inside=tmp_path.resolve()) as m:
             m.placeholder_for("TERM", "Acme Widgets")
     finally:
         folder.chmod(0o700)

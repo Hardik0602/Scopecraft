@@ -15,17 +15,19 @@ call. A map that cannot be read is never overwritten.
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
 import os
 import re
+import secrets
+import stat
 import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from scopecraft.util.fsutil import write_atomic
 from scopecraft.util.paths import PROJECT_DIR_NAME
 
 #: Placeholder kinds, in the order they are documented.
@@ -262,6 +264,10 @@ def read_map(path: Path) -> RedactionMap:
         return RedactionMap()
     except OSError as exc:
         raise MappingError(f"cannot read redaction map {path} ({exc.__class__.__name__})") from None
+    return _decode_map(raw, path)
+
+
+def _decode_map(raw: bytes, path: Path) -> RedactionMap:
     try:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -270,18 +276,6 @@ def read_map(path: Path) -> RedactionMap:
             "fixed or moved away"
         ) from None
     return _parse_map(data, path)
-
-
-def write_map(path: Path, mapping: RedactionMap) -> None:
-    """Write the persisted part of `mapping` atomically with mode 0600."""
-    data = json.dumps(mapping.to_json(), ensure_ascii=False, indent=1, sort_keys=True)
-    try:
-        write_atomic(path, data.encode("utf-8"))  # mkstemp creates the file with mode 0600
-        path.chmod(0o600)
-    except OSError as exc:
-        raise MappingError(
-            f"cannot write redaction map {path} ({exc.__class__.__name__})"
-        ) from None
 
 
 def _lock(fd: int, path: Path, timeout: float | None) -> None:
@@ -307,10 +301,101 @@ def _lock(fd: int, path: Path, timeout: float | None) -> None:
 _LOCK_POLL_SECONDS = 0.05
 
 
+#: Flags for opening one folder on the map's path: never through a link.
+_FOLDER_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+#: Flags for the files the map code opens inside that folder: never through a link.
+_FILE_FLAGS = os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _outside_or_error(exc: OSError, path: Path, what: str) -> MappingError:
+    """A link met while walking (ELOOP) means a folder was swapped for a link."""
+    if exc.errno == errno.ELOOP:
+        return MapOutsideProjectError(
+            f"redaction map {path}: a folder on its way inside the project's "
+            f"{PROJECT_DIR_NAME} is now a link; nothing was written and nothing was sent"
+        )
+    return MappingError(f"cannot {what} redaction map {path} ({exc.__class__.__name__})")
+
+
+def _open_map_folder(path: Path, inside: Path) -> tuple[int, str]:
+    """Open the map's folder without following any link; return (folder fd, file name).
+
+    The walk starts at `inside` (the project's real `.scopecraft`) and opens, creating
+    when missing, each folder of the map's resolved path with O_NOFOLLOW. The map is
+    then locked, read and written through that folder handle, so a folder swapped for
+    a link after this walk cannot redirect it (M9 security review 6, finding 1).
+    """
+    try:
+        relative = path.resolve().relative_to(inside)
+    except (OSError, RuntimeError, ValueError):
+        raise MapOutsideProjectError(
+            f"redaction map {path} is not inside {inside}/; nothing was written and nothing "
+            "was sent"
+        ) from None
+    if not relative.parts:
+        raise MappingError(f"redaction map {path} names the {PROJECT_DIR_NAME} folder itself")
+    try:
+        folder = os.open(inside, _FOLDER_FLAGS)
+    except OSError as exc:
+        raise _outside_or_error(exc, path, "open the folder of") from None
+    try:
+        for part in relative.parts[:-1]:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(part, 0o700, dir_fd=folder)
+            child = os.open(part, _FOLDER_FLAGS, dir_fd=folder)
+            os.close(folder)
+            folder = child
+    except OSError as exc:
+        os.close(folder)
+        raise _outside_or_error(exc, path, "create the folder of") from None
+    return folder, relative.parts[-1]
+
+
+def _read_map_at(folder: int, name: str, path: Path) -> RedactionMap:
+    """Read the map through its folder handle (an empty map if it does not exist yet)."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | _FILE_FLAGS, dir_fd=folder)
+    except FileNotFoundError:
+        return RedactionMap()
+    except OSError as exc:
+        raise _outside_or_error(exc, path, "read") from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise MappingError(f"redaction map {path} is not a regular file")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            raw = handle.read()
+    except OSError as exc:
+        raise MappingError(f"cannot read redaction map {path} ({exc.__class__.__name__})") from None
+    finally:
+        os.close(fd)
+    return _decode_map(raw, path)
+
+
+def _write_map_at(folder: int, name: str, path: Path, mapping: RedactionMap) -> None:
+    """Write the map atomically (temp file plus rename) inside the folder handle, mode 0600."""
+    data = json.dumps(mapping.to_json(), ensure_ascii=False, indent=1, sort_keys=True)
+    temp = f".{name}.{secrets.token_hex(8)}.tmp"
+    try:
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _FILE_FLAGS, 0o600, dir_fd=folder)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                os.fchmod(handle.fileno(), 0o600)
+                handle.write(data.encode("utf-8"))
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.rename(temp, name, src_dir_fd=folder, dst_dir_fd=folder)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temp, dir_fd=folder)
+            raise
+    except OSError as exc:
+        raise MappingError(
+            f"cannot write redaction map {path} ({exc.__class__.__name__})"
+        ) from None
+
+
 @contextlib.contextmanager
-def open_map(
-    path: Path, *, timeout: float | None = None, inside: Path | None = None
-) -> Iterator[RedactionMap]:
+def open_map(path: Path, *, inside: Path, timeout: float | None = None) -> Iterator[RedactionMap]:
     """Lock the project's map, yield it, and save it if new entries were added.
 
     The lock (`<map>.lock`, `fcntl`) serialises concurrent requests for one project
@@ -318,34 +403,35 @@ def open_map(
     a request waits at most that many seconds for the lock. If the body raises,
     nothing is saved. Any read, lock or write failure raises MappingError.
 
-    With `inside` (see `allowed_map_folder`), the map's location is checked again
-    after its folder is created, after the lock is taken and right before the write,
-    so a folder swapped for a link after the cloud route's first check is refused
-    with MapOutsideProjectError (M9 security review 5, finding 2).
+    `inside` (see `allowed_map_folder`) is required: the map must stay in the project's
+    real `.scopecraft` (M9 security reviews 4 to 6). Its location is checked before
+    anything is created, the folders are then opened without following links and the
+    map is locked, read and written only through that folder handle, and the location
+    is checked again right before the write. A link met on the way raises
+    MapOutsideProjectError.
     """
-    lock_path = path.with_name(path.name + ".lock")
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        raise MappingError(f"cannot lock redaction map {path} ({exc.__class__.__name__})") from None
-    _require_inside(path, inside)
-    try:
-        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-    except OSError as exc:
-        raise MappingError(f"cannot lock redaction map {path} ({exc.__class__.__name__})") from None
+    _require_inside(path, inside)  # before any folder is created (review 6, finding 3)
+    folder, name = _open_map_folder(path, inside)
     try:
         try:
-            _lock(fd, path, timeout)
+            fd = os.open(name + ".lock", os.O_RDWR | os.O_CREAT | _FILE_FLAGS, 0o600, dir_fd=folder)
         except OSError as exc:
-            raise MappingError(
-                f"cannot lock redaction map {path} ({exc.__class__.__name__})"
-            ) from None
-        _require_inside(path, inside)
-        mapping = read_map(path)
-        yield mapping
-        if mapping.dirty:
+            raise _outside_or_error(exc, path, "lock") from None
+        try:
+            try:
+                _lock(fd, path, timeout)
+            except OSError as exc:
+                raise MappingError(
+                    f"cannot lock redaction map {path} ({exc.__class__.__name__})"
+                ) from None
             _require_inside(path, inside)
-            write_map(path, mapping)
-            mapping.dirty = False
+            mapping = _read_map_at(folder, name, path)
+            yield mapping
+            if mapping.dirty:
+                _require_inside(path, inside)
+                _write_map_at(folder, name, path, mapping)
+                mapping.dirty = False
+        finally:
+            os.close(fd)  # closing the descriptor releases the lock
     finally:
-        os.close(fd)  # closing the descriptor releases the lock
+        os.close(folder)

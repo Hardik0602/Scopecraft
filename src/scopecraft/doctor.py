@@ -43,7 +43,11 @@ from scopecraft.opencode_config import (
     parse_model_list,
     project_base_url,
 )
-from scopecraft.proxy.cloud import check_map_ignored, check_map_inside_project
+from scopecraft.proxy.cloud import (
+    check_map_ignored,
+    check_map_inside_project,
+    scopecraft_folder_is_link,
+)
 from scopecraft.proxy.cloud_client import key_label
 from scopecraft.redaction.engine import RedactionBlocked
 from scopecraft.redaction.profile import EXAMPLE_PROFILE_NAME, ProfileError, load_profile
@@ -694,6 +698,17 @@ def check_redaction_map(
     try:
         check_map_inside_project(effective)
     except RedactionBlocked:
+        root = effective.project.root
+        if root is not None and scopecraft_folder_is_link(root):
+            return Check(
+                name,
+                Status.FAIL,
+                f"{root / '.scopecraft'} is a link to another folder, so the map would be "
+                "written outside the project; the proxy blocks this project's cloud requests "
+                "(redaction_map_outside_project)",
+                "replace the link with a real .scopecraft folder inside the project (move its "
+                "files back)",
+            )
         return Check(
             name,
             Status.FAIL,

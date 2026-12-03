@@ -866,8 +866,13 @@ def redact_for_cloud(
         # Everything that can fail runs inside the block, so the map is saved only
         # when the whole request was redacted.
         root = effective.project.root
-        inside = allowed_map_folder(root) if root is not None else None
-        with open_map(effective.redaction_map, timeout=lock_timeout, inside=inside) as mapping:
+        if root is None:  # an identified project always has one; never skip the check
+            raise RedactionBlocked(
+                REASON_NO_PROJECT, "the request's project has no folder; nothing was sent"
+            )
+        with open_map(
+            effective.redaction_map, inside=allowed_map_folder(root), timeout=lock_timeout
+        ) as mapping:
             payload = redact_payload(body, profile, mapping)
             sent = {
                 m.group(0) for m in PLACEHOLDER_RE.finditer(json.dumps(payload, ensure_ascii=False))

@@ -28,7 +28,7 @@ from scopecraft.proxy.cloud import (
 )
 from scopecraft.proxy.upstream import estimate_prompt_tokens
 from scopecraft.redaction.engine import REASONS, RedactionBlocked
-from scopecraft.redaction.mapping import MappingError, open_map
+from scopecraft.redaction.mapping import MappingError, allowed_map_folder, open_map
 from scopecraft.util.logging import VOCABULARY
 
 SECRET = "gsk_FAKE0000000000000000000000000000000000000000000000000"
@@ -170,9 +170,13 @@ def test_prepare_cloud_runs_in_a_thread_and_fails_closed(
 
 
 def test_map_lock_times_out(eff: EffectiveConfig) -> None:
-    assert eff.redaction_map is not None
-    with open_map(eff.redaction_map):
-        with pytest.raises(MappingError) as exc, open_map(eff.redaction_map, timeout=0.2):
+    assert eff.redaction_map is not None and eff.project.root is not None
+    inside = allowed_map_folder(eff.project.root)
+    with open_map(eff.redaction_map, inside=inside):
+        with (
+            pytest.raises(MappingError) as exc,
+            open_map(eff.redaction_map, inside=inside, timeout=0.2),
+        ):
             pass
         assert "redaction.mapLockTimeoutSeconds" in str(exc.value)
 
