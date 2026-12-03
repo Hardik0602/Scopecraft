@@ -307,9 +307,23 @@ _FOLDER_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FILE_FLAGS = os.O_NOFOLLOW | os.O_CLOEXEC
 
 
-def _outside_or_error(exc: OSError, path: Path, what: str) -> MappingError:
-    """A link met while walking (ELOOP) means a folder was swapped for a link."""
-    if exc.errno == errno.ELOOP:
+def _is_link(name: str | Path, dir_fd: int | None = None) -> bool:
+    try:
+        return stat.S_ISLNK(os.lstat(name, dir_fd=dir_fd).st_mode)
+    except OSError:
+        return False
+
+
+def _outside_or_error(
+    exc: OSError, path: Path, what: str, name: str | Path, dir_fd: int | None = None
+) -> MappingError:
+    """A link met while walking means a folder or file was swapped for a link.
+
+    Opening a link with O_NOFOLLOW fails with ELOOP, or with ENOTDIR when O_DIRECTORY is
+    also set (macOS); `name` is looked at to tell that from a real error (M9 security
+    review 7, finding 1).
+    """
+    if exc.errno == errno.ELOOP or (exc.errno == errno.ENOTDIR and _is_link(name, dir_fd)):
         return MapOutsideProjectError(
             f"redaction map {path}: a folder on its way inside the project's "
             f"{PROJECT_DIR_NAME} is now a link; nothing was written and nothing was sent"
@@ -337,18 +351,37 @@ def _open_map_folder(path: Path, inside: Path) -> tuple[int, str]:
     try:
         folder = os.open(inside, _FOLDER_FLAGS)
     except OSError as exc:
-        raise _outside_or_error(exc, path, "open the folder of") from None
-    try:
-        for part in relative.parts[:-1]:
+        raise _outside_or_error(exc, path, "open the folder of", inside) from None
+    for part in relative.parts[:-1]:
+        try:
             with contextlib.suppress(FileExistsError):
                 os.mkdir(part, 0o700, dir_fd=folder)
             child = os.open(part, _FOLDER_FLAGS, dir_fd=folder)
+        except OSError as exc:
+            error = _outside_or_error(exc, path, "create the folder of", part, folder)
             os.close(folder)
-            folder = child
-    except OSError as exc:
+            raise error from None
         os.close(folder)
-        raise _outside_or_error(exc, path, "create the folder of") from None
+        folder = child
     return folder, relative.parts[-1]
+
+
+def _require_same_folder(folder: int, path: Path) -> None:
+    """The folder handle must still be the folder the map's path names.
+
+    A folder renamed out of the project after the walk keeps its handle, while the
+    path check alone passes (the path no longer exists, so it resolves inside). Compare
+    device and inode (M9 security review 7, finding 2).
+    """
+    try:
+        same = os.path.samestat(os.fstat(folder), path.resolve().parent.stat())
+    except (OSError, RuntimeError):
+        same = False
+    if not same:
+        raise MapOutsideProjectError(
+            f"redaction map {path}: its folder was moved or replaced while the map was open; "
+            "nothing was written and nothing was sent"
+        )
 
 
 def _read_map_at(folder: int, name: str, path: Path) -> RedactionMap:
@@ -358,7 +391,7 @@ def _read_map_at(folder: int, name: str, path: Path) -> RedactionMap:
     except FileNotFoundError:
         return RedactionMap()
     except OSError as exc:
-        raise _outside_or_error(exc, path, "read") from None
+        raise _outside_or_error(exc, path, "read", name, folder) from None
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise MappingError(f"redaction map {path} is not a regular file")
@@ -407,7 +440,8 @@ def open_map(path: Path, *, inside: Path, timeout: float | None = None) -> Itera
     real `.scopecraft` (M9 security reviews 4 to 6). Its location is checked before
     anything is created, the folders are then opened without following links and the
     map is locked, read and written only through that folder handle, and the location
-    is checked again right before the write. A link met on the way raises
+    (by path, and the handle against the path) is checked again after the lock and
+    right before the write. A link met on the way, or a folder moved away, raises
     MapOutsideProjectError.
     """
     _require_inside(path, inside)  # before any folder is created (review 6, finding 3)
@@ -416,7 +450,7 @@ def open_map(path: Path, *, inside: Path, timeout: float | None = None) -> Itera
         try:
             fd = os.open(name + ".lock", os.O_RDWR | os.O_CREAT | _FILE_FLAGS, 0o600, dir_fd=folder)
         except OSError as exc:
-            raise _outside_or_error(exc, path, "lock") from None
+            raise _outside_or_error(exc, path, "lock", name + ".lock", folder) from None
         try:
             try:
                 _lock(fd, path, timeout)
@@ -425,10 +459,12 @@ def open_map(path: Path, *, inside: Path, timeout: float | None = None) -> Itera
                     f"cannot lock redaction map {path} ({exc.__class__.__name__})"
                 ) from None
             _require_inside(path, inside)
+            _require_same_folder(folder, path)
             mapping = _read_map_at(folder, name, path)
             yield mapping
             if mapping.dirty:
                 _require_inside(path, inside)
+                _require_same_folder(folder, path)
                 _write_map_at(folder, name, path, mapping)
                 mapping.dirty = False
         finally:

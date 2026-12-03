@@ -74,10 +74,12 @@ def test_a_swap_after_the_last_check_cannot_redirect_the_write(
     assert root is not None
     (root / ".scopecraft" / "maps").mkdir()
     calls = _swap_on_check(monkeypatch, 3, _swapper(root, outside))  # the pre-write check
-    redact_for_cloud(BODY, effective)
+    with pytest.raises(RedactionBlocked) as exc:  # review 7: the handle no longer matches
+        redact_for_cloud(BODY, effective)
+    assert exc.value.reason == "redaction_map_outside_project"
     assert len(calls) == 3
     assert list(outside.iterdir()) == []  # neither the map nor a temp file
-    assert (root / ".scopecraft" / "maps-old" / "acme.map.json").is_file()  # stayed inside
+    assert not (root / ".scopecraft" / "maps-old" / "acme.map.json").exists()
 
 
 def test_a_swap_before_the_folder_walk_is_refused(
