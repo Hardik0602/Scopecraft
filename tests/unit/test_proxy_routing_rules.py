@@ -335,3 +335,31 @@ def test_latest_user_index_and_text() -> None:
         "content": [{"type": "text", "text": "a"}, {"type": "x"}, {"type": "text", "text": "b"}]
     }
     assert message_text(parts) == "a\nb"
+
+
+# --- background requests (hidden agents, `loaded`; D23 2026-12-06) -----------------------
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_a_background_cloud_marker_is_answered_locally_not_refused(
+    tmp_path: Path, cfg: GlobalConfig, blocked: bool
+) -> None:
+    """Review of a44c35e, finding 4: with the cloud blocked a user's `/cloud` is refused
+    (403) so they know; a title request carrying that message is just answered locally."""
+    ctx = _ctx(tmp_path, cfg, allowCloud=not blocked)
+    d = decide_route(cfg, ctx, _body(_user("/cloud explain this")), background=True)
+    assert (d.route, d.trigger, d.refuse) == ("local", None, False)
+    assert not d.cloud_on_local_error or not blocked
+    assert "/cloud" not in json.dumps(d.body)
+    users = decide_route(cfg, ctx, _body(_user("/cloud explain this")))
+    assert users.refuse is blocked and (users.route == "cloud") is not blocked
+
+
+def test_a_background_request_still_obeys_the_size_rule_and_blocks(
+    tmp_path: Path, cfg: GlobalConfig
+) -> None:
+    big = _body(_user("x_acme_widget " * 6000))
+    allowed = decide_route(cfg, _ctx(tmp_path / "a", cfg), big, background=True)
+    assert (allowed.route, allowed.trigger) == ("cloud", "context_overflow")
+    blocked = decide_route(cfg, _ctx(tmp_path / "b", cfg, allowCloud=False), big, background=True)
+    assert blocked.route == "local" and blocked.block_code == "allow_cloud_false"

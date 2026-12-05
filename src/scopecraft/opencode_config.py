@@ -89,7 +89,7 @@ def provider_models(config: GlobalConfig) -> dict[str, Any]:
             "limit": dict(limit),
         }
     models[LOADED_MODEL_KEY] = {
-        "name": "whichever local model is loaded (via scopecraft)",
+        "name": "for background tasks only: whichever local model is loaded (via scopecraft)",
         "limit": dict(limit),
     }
     return models
@@ -182,6 +182,14 @@ def _uses_provider(model: Any, provider_id: str) -> bool:
     if isinstance(model, dict):
         return model.get("providerID") == provider_id
     return isinstance(model, str) and model.startswith(f"{provider_id}/")
+
+
+def _model_key(model: Any) -> str | None:
+    """The model key of an agent or default model entry (`local`, `loaded`, ...)."""
+    if isinstance(model, dict):
+        key = model.get("model")
+        return key if isinstance(key, str) else None
+    return model.split("/", 1)[1] if isinstance(model, str) and "/" in model else None
 
 
 def _has_rule(rules: Any, action: str, resource: str, effect: str) -> bool:
@@ -286,6 +294,20 @@ def inspect_opencode_config(data: Any, expected_url: str, project_dir: Path) -> 
         report.failures.append(
             f"agents not pinned to the {provider_id!r} provider: {', '.join(unpinned)}"
         )
+    else:
+        # Pinned to the provider but not to `loaded` (a project made before 2026-12-06):
+        # the proxy cannot tell their requests from the user's, so a `/cloud` message also
+        # sends its title or summary to the cloud (D23; security review of a44c35e).
+        old_pins = [
+            name for name in PINNED_AGENTS if _model_key(agent_model(name)) != LOADED_MODEL_KEY
+        ]
+        if old_pins:
+            report.warnings.append(
+                f"background agents ({', '.join(old_pins)}) are not on the "
+                f"{LOADED_MODEL_KEY!r} model, so a /cloud message can also send its title or "
+                "summary to the cloud; run `scopecraft models set` (Enter keeps the models) "
+                "to update this project"
+            )
     policies = data.get("policies")
     if not (
         _has_rule(policies, "provider.use", "*", "deny")

@@ -265,3 +265,22 @@ def test_refresh_pins_old_projects_hidden_agents_to_loaded(tmp_path: Path) -> No
     assert list(after["providers"]["scopecraft"]["models"]) == ["local", "loaded"]
     assert after["agents"]["title"]["model"] == "scopecraft/loaded"
     assert {a["model"]["model"] for n, a in after["agents"].items() if n != "title"} == {"loaded"}
+
+
+def test_doctor_warns_when_the_hidden_agents_are_not_on_loaded(tmp_path: Path) -> None:
+    """Review of a44c35e, finding 1: a project made before 2026-12-06 (agents on `local`)
+    still lets a /cloud message send its title; doctor says how to update it."""
+    data = build_opencode_config(_with_second(None), PID, tmp_path, ["scopecraft"])
+    report = inspect_opencode_config(data, _url(), tmp_path)
+    assert report.failures == [] and report.warnings == []
+    data["agents"]["title"]["model"]["model"] = "local"
+    data["agents"]["summary"]["model"] = "scopecraft/local"
+    report = inspect_opencode_config(data, _url(), tmp_path)
+    assert report.failures == []
+    (warning,) = report.warnings
+    assert "title, summary" in warning and "scopecraft models set" in warning
+
+
+def test_the_loaded_entry_says_it_is_for_background_tasks(tmp_path: Path) -> None:
+    models = build_opencode_config(_with_second(), PID, tmp_path, ["scopecraft"])["providers"]
+    assert models["scopecraft"]["models"]["loaded"]["name"].startswith("for background tasks only:")
