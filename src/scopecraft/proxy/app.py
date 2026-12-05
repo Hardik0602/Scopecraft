@@ -48,11 +48,28 @@ from scopecraft.config.models import GlobalConfig, split_listen
 from scopecraft.config.registry import RegistryError, load_registry, resolve_project
 from scopecraft.proxy import approval_web
 from scopecraft.proxy.cloud_client import has_answer
-from scopecraft.proxy.cloud_route import CloudRuntime, cloud_status_payload, run_cloud
+from scopecraft.proxy.cloud_route import (
+    CloudRuntime,
+    cloud_status_payload,
+    run_cloud,
+    with_prefix,
+)
 from scopecraft.proxy.filters import StreamFilter, strip_reply
-from scopecraft.proxy.router import RequestContext, RouteDecision, decide_route, identify_request
+from scopecraft.proxy.models_info import models_info_text, proxy_reply
+from scopecraft.proxy.router import (
+    RequestContext,
+    RouteDecision,
+    asks_models_info,
+    decide_route,
+    identify_request,
+)
 from scopecraft.proxy.settings_guard import WEAKENED_CODE
-from scopecraft.proxy.upstream import LocalClient, PreparedRequest, UpstreamError
+from scopecraft.proxy.upstream import (
+    LocalClient,
+    PreparedRequest,
+    UpstreamError,
+    pick_local_model,
+)
 from scopecraft.proxy.upstream import prepare_local_request as prepare
 from scopecraft.util.logging import FieldValue, log_event
 
@@ -76,10 +93,12 @@ NO_TELEMETRY: TelemetryConfig = {
 
 
 def _error(status: int, message: str, code: str, headers: dict[str, str] | None = None) -> Response:
-    """An OpenAI-style error reply, which OpenCode shows to the user."""
-    body = {
-        "error": {"message": f"scopecraft proxy: {message}", "type": "proxy_error", "code": code}
-    }
+    """An OpenAI-style error reply, which OpenCode shows to the user.
+
+    Some messages (the router's refusals) already start with "scopecraft proxy: ";
+    `with_prefix` adds it only when it is missing, so it is never shown twice.
+    """
+    body = {"error": {"message": with_prefix(message), "type": "proxy_error", "code": code}}
     return JSONResponse(body, status_code=status, headers=headers)
 
 
@@ -299,7 +318,10 @@ def create_app(
         # The same identification as chat requests, so the header reports a
         # settings_weakened block too (M9 security review 4, finding 3).
         ctx = await asyncio.to_thread(identify, project_id)
-        data = [{"id": config.local.model, "object": "model", "owned_by": "scopecraft"}]
+        ids = [config.local.model]
+        if config.local.second_model is not None:
+            ids.append(config.local.second_model)
+        data = [{"id": model, "object": "model", "owned_by": "scopecraft"} for model in ids]
         return JSONResponse({"object": "list", "data": data}, headers=_route_headers(ctx))
 
     async def chat(request: Request, project_id: str | None) -> Response:
@@ -332,6 +354,19 @@ def create_app(
             log_event("request", **meta, status=400, error=None, latency_ms=_ms_since(start))
             return _error(400, problem_text, "bad_body", headers)
 
+        if asks_models_info(body):
+            # The proxy answers by itself: no model call, nothing sent anywhere (D23).
+            text = models_info_text(
+                config,
+                cloud_allowed=ctx.cloud_allowed,
+                block_code=ctx.cloud_block_code,
+                key_present=runtime.client.key_present,
+            )
+            meta["route"] = "proxy"
+            log_event("request", **meta, status=200, latency_ms=_ms_since(start))
+            reply_headers = {**headers, ROUTE_HEADER: "proxy"}
+            return proxy_reply(text, stream=body.get("stream") is True, headers=reply_headers)
+
         decision = decide_route(config, ctx, body, key_present=runtime.client.key_present)
         headers = _decision_headers(decision)
         meta.update(
@@ -344,7 +379,13 @@ def create_app(
         if decision.refuse:
             meta["route"] = "none"
             log_event("request", **meta, status=403, latency_ms=_ms_since(start))
-            code = decision.block_code or "cloud_blocked"
+            # A too-large request is refused because of its size: say so in the code, so
+            # the user is not sent to the cloud setting. The block reason stays in the
+            # message and in the log line's `reason=`.
+            if decision.trigger == "context_overflow":
+                code = "context_overflow"
+            else:
+                code = decision.block_code or "cloud_blocked"
             return _error(403, decision.message, code, headers)
         if decision.route == "cloud" and decision.trigger is not None:
             return await run_cloud(
@@ -359,7 +400,19 @@ def create_app(
                 recheck=recheck,
             )
 
-        prepared = prepare(decision.body, config.local)
+        slot, model = pick_local_model(decision.body, config.local)
+        meta["local_model"] = slot
+        if model is None:
+            log_event("request", **meta, status=400, latency_ms=_ms_since(start))
+            return _error(
+                400,
+                "this chat uses the second local model (local2), but local.secondModel is "
+                "not set. Pick the main model in the chat, or set a second one with "
+                "`scopecraft models set` in Terminal and restart the proxy.",
+                "no_second_model",
+                headers,
+            )
+        prepared = prepare(decision.body, config.local, model)
         meta.update(
             est_prompt_tokens=prepared.est_prompt_tokens,
             max_tokens=prepared.max_tokens,
@@ -462,7 +515,7 @@ def create_app(
                     yield out
                 event = {
                     "error": {
-                        "message": f"scopecraft proxy: {exc.message}",
+                        "message": with_prefix(exc.message),
                         "type": "proxy_error",
                         "code": exc.kind,
                     }

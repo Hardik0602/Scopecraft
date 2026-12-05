@@ -18,7 +18,7 @@ from scopecraft.cli import app
 from scopecraft.proxy.app import ProxyStartError, bind_socket
 from scopecraft.proxy.cloud_client import keychain_account
 
-MODEL = "gemma-4-26b-a4b-it-qat-mlx"
+MODEL = "google/gemma-4-26b-a4b-qat"
 runner = CliRunner()
 
 

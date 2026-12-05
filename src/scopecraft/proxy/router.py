@@ -119,6 +119,11 @@ def identify_request(
 CLOUD_MARKER = "/cloud"
 _MARKER_RE = re.compile(r"^(\s*)" + re.escape(CLOUD_MARKER) + r"(?:\s+|$)")
 
+#: A chat message starting with this gets the model settings from the proxy itself, with
+#: no model call (D23). Not `/models`: OpenCode may use that name for its own command.
+MODELS_MARKER = "/sc-models"
+_MODELS_RE = re.compile(r"^\s*" + re.escape(MODELS_MARKER) + r"(?:\s|$)")
+
 #: Triggers that refuse the request when the cloud is chosen but blocked.
 REFUSING_TRIGGERS: frozenset[Trigger] = frozenset({"user_request", "context_overflow"})
 
@@ -173,19 +178,32 @@ def message_text(message: object) -> str:
     return ""
 
 
-def _has_marker(message: object) -> bool:
+def _has_marker(message: object, pattern: re.Pattern[str] = _MARKER_RE) -> bool:
     if not isinstance(message, dict):
         return False
     content = message.get("content")
     if isinstance(content, str):
-        return _MARKER_RE.match(content) is not None
+        return pattern.match(content) is not None
     if isinstance(content, list):
         for part in content:
             if isinstance(part, dict) and part.get("type") == "text":
                 text = part.get("text")
                 # Only the first text part can carry the marker.
-                return isinstance(text, str) and _MARKER_RE.match(text) is not None
+                return isinstance(text, str) and pattern.match(text) is not None
     return False
+
+
+def asks_models_info(body: dict[str, Any]) -> bool:
+    """True when the user's message that ends the request starts with `/sc-models`.
+
+    Only the last message counts, and only when the user wrote it: a `/sc-models` in an
+    older message, a tool result or a file the assistant read never triggers it.
+    """
+    messages = body.get("messages")
+    index = latest_user_index(messages)
+    if not isinstance(messages, list) or index is None or index != len(messages) - 1:
+        return False
+    return _has_marker(messages[index], _MODELS_RE)
 
 
 def _strip_marker_text(text: str) -> str:

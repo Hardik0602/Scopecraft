@@ -18,7 +18,7 @@ from scopecraft.config.models import GlobalConfig
 from scopecraft.doctor import Status
 
 FAKE_GROQ_KEY = "gsk_FAKE00000000000000000000000000000000000000000000000000"
-MODEL = "gemma-4-26b-a4b-it-qat-mlx"
+MODEL = "google/gemma-4-26b-a4b-qat"
 PID = "acme-widget-1a2b"
 
 runner = CliRunner()
@@ -540,3 +540,39 @@ def test_doctor_in_the_home_folder_is_not_a_project(
     assert "[FAIL] project" not in result.output
     assert "[SKIP] project" in result.output and "is your home folder" in result.output
     assert "global settings" in result.output
+
+
+# --- the second local model (D23) --------------------------------------------------------
+
+
+def _with_second(second: str) -> GlobalConfig:
+    return GlobalConfig.model_validate({"local": {"secondModel": second}})
+
+
+def test_second_model_served_is_ok(mock_http: Callable[[Handler], None]) -> None:
+    check = doctor.check_second_model(_with_second("other-model"))
+    assert check.status is Status.OK and "other-model" in check.detail
+
+
+def test_second_model_not_served_is_a_warning(mock_http: Callable[[Handler], None]) -> None:
+    check = doctor.check_second_model(_with_second("acme/local-light-14b"))
+    assert check.status is Status.WARN
+    assert "scopecraft models set" in check.fix
+
+
+def test_second_model_skipped_when_unreachable_or_unset(
+    mock_http: Callable[[Handler], None],
+) -> None:
+    mock_http(_refused)
+    assert doctor.check_second_model(_with_second("other-model")).status is Status.SKIP
+    assert doctor.check_second_model(GlobalConfig()).status is Status.SKIP
+
+
+def test_doctor_lists_the_second_model_only_when_set(
+    config_file: Path, tmp_path: Path, mock_http: Callable[[Handler], None]
+) -> None:
+    names = [c.name for c in doctor.run_doctor(tmp_path, config_path=config_file)]
+    assert "second local model" not in names
+    config_file.write_text("local:\n  secondModel: other-model\n")
+    checks = _by_name(doctor.run_doctor(tmp_path, config_path=config_file))
+    assert checks["second local model"].status is Status.OK

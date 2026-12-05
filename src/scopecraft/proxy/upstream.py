@@ -2,7 +2,9 @@
 
 The proxy forwards chat requests here. Before sending, `prepare_local_request`:
 
-* replaces `model` with `local.model` (the proxy, not the agent, picks the model);
+* replaces `model` with a configured id (the proxy, not the agent, picks the model):
+  `local.secondModel` when the agent asked for the `local2` model, else `local.model`
+  (`pick_local_model`, D23);
 * adds `local.requestDefaults` fields the request does not set itself;
 * caps the requested output tokens so prompt + answer fit in
   `local.maxContextTokens` (OpenCode asks for 32,000; see decisions.md ideas).
@@ -27,6 +29,7 @@ import httpx
 
 from scopecraft import __version__
 from scopecraft.config.models import LocalConfig
+from scopecraft.opencode_config import SECOND_MODEL_KEY
 
 #: The output-token cap never goes below this, even when the prompt estimate
 #: says the context is nearly full: the estimate is rough, and a request with
@@ -38,6 +41,8 @@ CHARS_PER_TOKEN = 4
 
 #: Request fields that cap the answer length (the newer and the older OpenAI name).
 OUTPUT_LIMIT_FIELDS = ("max_completion_tokens", "max_tokens")
+
+LocalSlot = Literal["main", "second"]
 
 #: Longest piece of an upstream error message passed back to the agent.
 _ERROR_EXCERPT_CHARS = 300
@@ -108,16 +113,35 @@ def _is_count(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def prepare_local_request(body: dict[str, Any], local: LocalConfig) -> PreparedRequest:
+def requested_slot(body: dict[str, Any]) -> LocalSlot:
+    """Which local model the agent asked for: "second" for `local2` (also written
+    `<provider>/local2`), "main" for anything else, including no `model` at all."""
+    model = body.get("model")
+    if isinstance(model, str) and model.rsplit("/", 1)[-1] == SECOND_MODEL_KEY:
+        return "second"
+    return "main"
+
+
+def pick_local_model(body: dict[str, Any], local: LocalConfig) -> tuple[LocalSlot, str | None]:
+    """(slot, model id) for a local request; the id is None when the agent asked for
+    the second model and `local.secondModel` is not set (the caller refuses it)."""
+    slot = requested_slot(body)
+    return slot, local.second_model if slot == "second" else local.model
+
+
+def prepare_local_request(
+    body: dict[str, Any], local: LocalConfig, model: str | None = None
+) -> PreparedRequest:
     """Return a copy of `body` adjusted for the local model (see module docstring).
 
+    `model` is the id to send (from `pick_local_model`); None means `local.model`.
     The caller's dict is never modified.
     """
     out = dict(body)
     for key, value in local.request_defaults.items():
         if key not in out:
             out[key] = copy.deepcopy(value)
-    out["model"] = local.model
+    out["model"] = model or local.model
 
     est = estimate_prompt_tokens(out)
     limit = max(local.max_context_tokens - est, MIN_OUTPUT_TOKENS)

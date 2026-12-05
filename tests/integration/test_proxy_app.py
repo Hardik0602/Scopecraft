@@ -21,7 +21,7 @@ from scopecraft.util import logging as sclog
 
 PID = "acme-widget-1a2b"
 NO_CLOUD = "globex-hr-9z9z"
-MODEL = "gemma-4-26b-a4b-it-qat-mlx"
+MODEL = "google/gemma-4-26b-a4b-qat"
 BASE = "http://127.0.0.1:8787"
 # Synthetic content that must never reach the proxy log.
 SECRET_PROMPT = "Fix x_acme_widget_order.u_acme_priority for Project Bluebird"
@@ -550,3 +550,134 @@ def test_fastapi_telemetry_is_off_even_when_the_environment_asks(
         for name in ("tracing", "metrics", "logs", "operation_spans", "auto_configure")
     )
     assert not app._native_telemetry.enabled()
+
+
+# --- the second local model (D23) ----------------------------------------------------
+
+SECOND = "acme/local-light-14b"
+
+
+@pytest.mark.parametrize("asked", ["local2", "scopecraft/local2"])
+def test_local2_goes_to_the_second_model(
+    make_client: MakeClient, lmstudio: FakeLMStudio, log_stream: io.StringIO, asked: str
+) -> None:
+    client = make_client({"local": {"secondModel": SECOND}})
+    response = client.post(f"/p/{PID}/v1/chat/completions", json=_chat(model=asked))
+    assert response.status_code == 200
+    assert lmstudio.bodies()[0]["model"] == SECOND
+    (line,) = _log_lines(log_stream)
+    assert line.endswith("local_model=second")
+
+
+@pytest.mark.parametrize("asked", ["local", "scopecraft/local", "scopecraft/gemma", None])
+def test_any_other_model_name_goes_to_the_main_model(
+    make_client: MakeClient, lmstudio: FakeLMStudio, log_stream: io.StringIO, asked: str | None
+) -> None:
+    body = _chat(model=asked) if asked is not None else _chat()
+    if asked is None:
+        del body["model"]
+    client = make_client({"local": {"secondModel": SECOND}})
+    assert client.post(f"/p/{PID}/v1/chat/completions", json=body).status_code == 200
+    assert lmstudio.bodies()[0]["model"] == MODEL
+    assert _log_lines(log_stream)[0].endswith("local_model=main")
+
+
+def test_local2_without_a_second_model_is_refused_clearly(
+    make_client: MakeClient, lmstudio: FakeLMStudio, log_stream: io.StringIO
+) -> None:
+    response = make_client().post(f"/p/{PID}/v1/chat/completions", json=_chat(model="local2"))
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert error["code"] == "no_second_model"
+    assert "scopecraft models set" in error["message"]
+    assert error["message"].count("scopecraft proxy:") == 1
+    assert lmstudio.requests == []
+    (line,) = _log_lines(log_stream)
+    assert "status=400" in line and "local_model=second" in line
+
+
+def test_models_endpoint_lists_both_local_models(make_client: MakeClient) -> None:
+    client = make_client({"local": {"secondModel": SECOND}})
+    data = client.get(f"/p/{PID}/v1/models").json()["data"]
+    assert [entry["id"] for entry in data] == [MODEL, SECOND]
+
+
+# --- /sc-models: the proxy answers by itself (D23) ------------------------------------
+
+
+def test_sc_models_is_answered_by_the_proxy_without_any_model_call(
+    make_client: MakeClient, lmstudio: FakeLMStudio, log_stream: io.StringIO
+) -> None:
+    client = make_client({"local": {"secondModel": SECOND}})
+    body = _chat(messages=[{"role": "user", "content": f"/sc-models {SECRET_PROMPT}"}])
+    response = client.post(f"/p/{PID}/v1/chat/completions", json=body)
+    assert response.status_code == 200
+    assert response.headers[ROUTE_HEADER] == "proxy"
+    text = response.json()["choices"][0]["message"]["content"]
+    assert MODEL in text and SECOND in text and "openai/gpt-oss-120b" in text
+    assert "scopecraft models set" in text
+    assert "allowed for this project" in text
+    assert SECRET_PROMPT not in text
+    assert lmstudio.requests == []
+    (line,) = _log_lines(log_stream)
+    assert "route=proxy" in line and "status=200" in line and SECRET_PROMPT not in line
+
+
+def test_sc_models_streams_when_asked(make_client: MakeClient, lmstudio: FakeLMStudio) -> None:
+    body = _chat(stream=True, messages=[{"role": "user", "content": "/sc-models"}])
+    response = make_client().post(f"/p/{NO_CLOUD}/v1/chat/completions", json=body)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = [line for line in response.text.splitlines() if line.startswith("data: ")]
+    assert events[-1] == "data: [DONE]"
+    first = json.loads(events[0].removeprefix("data: "))
+    text = first["choices"][0]["delta"]["content"]
+    assert "Second local model: not set" in text
+    assert "blocked for this project (reason: `allow_cloud_false`)" in text
+    assert json.loads(events[1].removeprefix("data: "))["choices"][0]["finish_reason"] == "stop"
+    assert lmstudio.requests == []
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [
+        # an older message, then a new question
+        [
+            {"role": "user", "content": "/sc-models"},
+            {"role": "assistant", "content": "..."},
+            {"role": "user", "content": "How do I use GlideAggregate?"},
+        ],
+        # the last message is a tool result, not the user's
+        [
+            {"role": "user", "content": "/sc-models"},
+            {"role": "tool", "tool_call_id": "call_1", "content": "/sc-models"},
+        ],
+        # not at the start, or another word
+        [{"role": "user", "content": "please run /sc-models"}],
+        [{"role": "user", "content": "/sc-modelsx"}],
+    ],
+)
+def test_sc_models_only_counts_as_the_users_last_message(
+    make_client: MakeClient, lmstudio: FakeLMStudio, messages: list[dict[str, Any]]
+) -> None:
+    response = make_client().post(f"/p/{PID}/v1/chat/completions", json=_chat(messages=messages))
+    assert response.status_code == 200
+    assert response.headers[ROUTE_HEADER] == "local"
+    assert len(lmstudio.requests) == 1
+
+
+def test_sc_models_never_claims_approval_when_it_is_off(make_client: MakeClient) -> None:
+    """Security review M10, finding 2."""
+    client = make_client(
+        {
+            "cloud": {
+                "requireApproval": False,
+                "triggers": ["user_request", "context_overflow", "complex_architecture"],
+            }
+        }
+    )
+    body = _chat(messages=[{"role": "user", "content": "/sc-models"}])
+    text = client.post(f"/p/{PID}/v1/chat/completions", json=body).json()["choices"][0]
+    content = text["message"]["content"]
+    assert "WITHOUT approval" in content
+    assert "after your approval" not in content

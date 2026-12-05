@@ -3,7 +3,8 @@
 Contents (guide 7.9; measured in M0, A3, A13, A14; used in the M4 and M6 sessions):
 
 * the scopecraft proxy as the only provider, at the project URL `/p/<projectId>/v1`,
-  with the model's context limit set to `local.maxContextTokens`;
+  offering the main local model (`local`) and, when `local.secondModel` is set, the
+  second one (`local2`, D23), each with its context limit set to `local.maxContextTokens`;
 * every hidden agent (title, summary, compaction) and sub-agent pinned to it, and every
   other provider denied, so no model call can bypass the proxy (A3);
 * the trimmed tool set (A13, D3): skills, web search and fetch, questions, Code Mode,
@@ -24,10 +25,13 @@ from pathlib import Path
 from typing import Any
 
 from scopecraft.config.models import GlobalConfig, split_listen
+from scopecraft.util.fsutil import write_atomic
 
 OPENCODE_FILE_NAME = "opencode.json"
 PROVIDER_ID = "scopecraft"
 MODEL_KEY = "local"
+#: The second local model's key; the proxy maps it to `local.secondModel` (D23).
+SECOND_MODEL_KEY = "local2"
 MCP_SERVER_NAME = "scopecraft"
 #: Answer size OpenCode asks for per request (it budgets the rest of the context itself).
 OUTPUT_LIMIT_TOKENS = 4096
@@ -67,6 +71,21 @@ def project_base_url(config: GlobalConfig, project_id: str) -> str:
     return f"http://{host_part}:{port}/p/{project_id}/v1"
 
 
+def provider_models(config: GlobalConfig) -> dict[str, Any]:
+    """The scopecraft provider's `models` entry: the main local model and, when one is
+    set, the second. Labels show the model ids so the user can tell them apart."""
+    limit = {"context": config.local.max_context_tokens, "output": OUTPUT_LIMIT_TOKENS}
+    models: dict[str, Any] = {
+        MODEL_KEY: {"name": f"{config.local.model} (local, via scopecraft)", "limit": dict(limit)}
+    }
+    if config.local.second_model is not None:
+        models[SECOND_MODEL_KEY] = {
+            "name": f"{config.local.second_model} (local, via scopecraft)",
+            "limit": dict(limit),
+        }
+    return models
+
+
 def _rule(action: str, effect: str) -> dict[str, str]:
     return {"action": action, "resource": "*", "effect": effect}
 
@@ -84,15 +103,7 @@ def build_opencode_config(
                 "name": "scopecraft proxy",
                 "package": "@opencode/ai/providers/openai-compatible",
                 "settings": {"baseURL": project_base_url(config, project_id)},
-                "models": {
-                    MODEL_KEY: {
-                        "name": f"{config.local.model} (local, via scopecraft)",
-                        "limit": {
-                            "context": config.local.max_context_tokens,
-                            "output": OUTPUT_LIMIT_TOKENS,
-                        },
-                    }
-                },
+                "models": provider_models(config),
             }
         },
         "model": f"{PROVIDER_ID}/{MODEL_KEY}",
@@ -267,3 +278,48 @@ def inspect_opencode_config(data: Any, expected_url: str, project_dir: Path) -> 
 def parse_model_list(stdout: str) -> list[str]:
     """The model ids in `opencode models` output; other lines are ignored."""
     return [line.strip() for line in stdout.splitlines() if _MODEL_LINE_RE.match(line.strip())]
+
+
+# --- Refreshing the model list in an existing opencode.json (`scopecraft models set`) ---
+
+
+@dataclass(frozen=True)
+class ModelsRefresh:
+    """What `refresh_models` did to one project's opencode.json."""
+
+    path: Path
+    outcome: str  # "updated", "unchanged" or "skipped"
+    detail: str = ""
+
+
+def refresh_models(config: GlobalConfig, project_dir: Path, project_id: str) -> ModelsRefresh:
+    """Put the current model list (`provider_models`) into the project's opencode.json.
+
+    Only the scopecraft provider's `models` entry changes, and only in a file that
+    parses as JSON and passes `inspect_opencode_config` without a failure (so a file
+    the user changed in ways that matter is never rewritten). Anything else is
+    skipped with the reason; the caller prints the entry to add by hand.
+    """
+    path = project_dir / OPENCODE_FILE_NAME
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ModelsRefresh(path, "skipped", "no opencode.json")
+    except (OSError, UnicodeDecodeError) as exc:
+        return ModelsRefresh(path, "skipped", f"cannot read it ({exc.__class__.__name__})")
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return ModelsRefresh(path, "skipped", "not plain JSON (comments?)")
+    report = inspect_opencode_config(data, project_base_url(config, project_id), project_dir)
+    if report.failures or report.provider_id is None:
+        return ModelsRefresh(path, "skipped", "; ".join(report.failures) or "no provider")
+    provider = data["providers"][report.provider_id]
+    wanted = provider_models(config)
+    if provider.get("models") == wanted:
+        return ModelsRefresh(path, "unchanged")
+    provider["models"] = wanted
+    mode = path.stat().st_mode & 0o777
+    write_atomic(path, render_opencode_config(data).encode("utf-8"))
+    path.chmod(mode)
+    return ModelsRefresh(path, "updated")

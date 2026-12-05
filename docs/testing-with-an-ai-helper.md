@@ -91,7 +91,7 @@ The goal is to find out whether the guide works on a fresh Mac, and where it is 
 
 ### Who does what
 
-**You run a command yourself** when it is in the guide (or in these instructions) and needs no password, no answer typed into it, no app window and nothing secret. Before each one, say in one line what it does; the tester approves it. You may also make the guide's step 5 edit to `~/.scopecraft/config.yaml` yourself, changing only the lines the guide names.
+**You run a command yourself** when it is in the guide (or in these instructions) and needs no password, no answer typed into it, no app window and nothing secret. Before each one, say in one line what it does; the tester approves it. `scopecraft setup` (step 5) asks questions, so the tester runs it; you may run `scopecraft models` to check the result.
 
 **The tester does the rest, and you tell them exactly what to do** (quote the guide's command, or the clicks):
 

@@ -35,6 +35,8 @@ Follow [`docs/setup.md`](docs/setup.md). It installs the tools, the `scopecraft`
 
 | Command | What it does |
 |---|---|
+| `scopecraft setup` | Creates the settings file: release and the three models (main local, optional second local, cloud), picked from what LM Studio serves |
+| `scopecraft models` / `models set` | Shows or changes the three models; then restart the proxy. In a chat, `/sc-models` shows them |
 | `scopecraft doctor` | Checks the whole setup and prints fixes: config, LM Studio, proxy, cloud, vault, index, redaction profile, the current project, its redaction map and its OpenCode config |
 | `scopecraft init` | Sets up the current folder as a project (settings, registry, state, mind map, `opencode.json`, `AGENTS.md`); rerun to change settings |
 | `scopecraft vault sync` | Builds or updates the docs vault and search index for `instance.release` |
@@ -60,7 +62,7 @@ Every command has `--help`.
 - **The free cloud plan is small.** Groq's free plan allows about 30 requests and 8,000 tokens a minute and 200,000 tokens a day, roughly one agent request a minute. The proxy refuses a request that cannot fit before asking you to approve it. Its daily count starts again when the proxy restarts.
 - **Third-party terms.** Groq's terms say it does not train on your prompts and keeps only abuse and reliability logs for up to 30 days, in the US. Check that each client's contract allows sending redacted code to a third party; if not, set `allowCloud: false` for that project.
 - **Mind maps hold project decisions.** They sit in your Obsidian vault by default; for confidential projects keep that vault out of cloud-synced folders or set `mindmap.outputDir`. `scopecraft init` warns when it can tell.
-- **Tested on one setup.** An Apple Silicon MacBook Air with 24 GB, OpenCode 2.3.2, OpenChamber 2.7.3 and LM Studio with Gemma 4 26B A4B. The web approval page (`cloud.approvalMode: web`) is tested only with mocks; terminal approval was tested with real sessions. `docs/setup.md` was written for a fresh Mac but has not been run on one yet, so some steps or app labels may not match what you see.
+- **Tested on two setups.** Apple Silicon Macs with 24 GB (M5), OpenCode 2.3.2 and 2.4.4, OpenChamber 2.7.3 and 2.8.2, and LM Studio 0.4.29 with Gemma 4 26B A4B. The web approval page (`cloud.approvalMode: web`) is tested only with mocks; terminal approval was tested with real sessions. `docs/setup.md` was followed by a tester on a second Mac (local only, no cloud key; `docs/test-reports/2026-12-04-ai-helper/`), but that Mac already had Homebrew, git and Python, so a truly fresh Mac is still untested and some steps or app labels may not match what you see.
 - **Not built:** the Now SDK `explain` export (`docs.includeNowSdkExplain` is accepted but only prints a notice), connections to a ServiceNow instance, and Windows support.
 
 ## Where things live

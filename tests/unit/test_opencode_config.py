@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,8 @@ from scopecraft.opencode_config import (
     inspect_opencode_config,
     parse_model_list,
     project_base_url,
+    refresh_models,
+    render_opencode_config,
 )
 
 PID = "p-acme0001"
@@ -138,3 +141,69 @@ def test_parse_model_list_reads_the_measured_format() -> None:
 
 def test_parse_model_list_ignores_other_lines() -> None:
     assert parse_model_list("Models:\n  \nnot a model\nscopecraft/local\n") == ["scopecraft/local"]
+
+
+# --- the second local model and refreshing an existing file (D23) ----------------------
+
+SECOND = "acme/local-light-14b"
+
+
+def _with_second(second: str | None = SECOND) -> GlobalConfig:
+    local: dict[str, Any] = {"model": "acme/local-main"}
+    if second is not None:
+        local["secondModel"] = second
+    return GlobalConfig.model_validate({"local": local})
+
+
+def test_the_second_model_is_offered_only_when_set(tmp_path: Path) -> None:
+    command = [sys.executable, "-m", "scopecraft"]
+    with_second = build_opencode_config(_with_second(), PID, tmp_path, command)
+    models = with_second["providers"]["scopecraft"]["models"]
+    assert list(models) == ["local", "local2"]
+    assert models["local2"]["name"] == f"{SECOND} (local, via scopecraft)"
+    assert models["local2"]["limit"] == models["local"]["limit"]
+    # Hidden agents stay on the main model.
+    assert with_second["agents"]["compaction"]["model"]["model"] == "local"
+    without = build_opencode_config(_with_second(None), PID, tmp_path, command)
+    assert list(without["providers"]["scopecraft"]["models"]) == ["local"]
+
+
+def _write(tmp_path: Path, data: dict[str, Any]) -> Path:
+    path = tmp_path / "opencode.json"
+    path.write_text(render_opencode_config(data))
+    path.chmod(0o644)
+    return path
+
+
+def test_refresh_updates_only_the_model_list(tmp_path: Path) -> None:
+    before = _built(tmp_path)
+    before["instructions"] = ["notes/acme-style.md"]  # a key the user added stays
+    path = _write(tmp_path, before)
+    result = refresh_models(_with_second(), tmp_path, PID)
+    assert result.outcome == "updated"
+    after = json.loads(path.read_text())
+    assert list(after["providers"]["scopecraft"]["models"]) == ["local", "local2"]
+    del after["providers"]["scopecraft"]["models"], before["providers"]["scopecraft"]["models"]
+    assert after == before
+    assert path.stat().st_mode & 0o777 == 0o644
+    assert refresh_models(_with_second(), tmp_path, PID).outcome == "unchanged"
+
+
+def test_refresh_skips_a_file_that_fails_the_check(tmp_path: Path) -> None:
+    data = _built(tmp_path)
+    data["policies"] = []  # other providers no longer denied
+    path = _write(tmp_path, data)
+    text = path.read_text()
+    result = refresh_models(_with_second(), tmp_path, PID)
+    assert result.outcome == "skipped" and "policies" in result.detail
+    assert path.read_text() == text
+
+
+@pytest.mark.parametrize(("content", "reason"), [(None, "no opencode.json"), ("{ // x", "JSON")])
+def test_refresh_skips_missing_or_non_json_files(
+    tmp_path: Path, content: str | None, reason: str
+) -> None:
+    if content is not None:
+        (tmp_path / "opencode.json").write_text(content)
+    result = refresh_models(_with_second(), tmp_path, PID)
+    assert result.outcome == "skipped" and reason in result.detail

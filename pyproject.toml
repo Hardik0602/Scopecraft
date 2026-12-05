@@ -35,6 +35,9 @@ packages = ["src/scopecraft"]
 # reads it from the source checkout instead).
 [tool.hatch.build.targets.wheel.force-include]
 "templates/AGENTS.md" = "scopecraft/templates/AGENTS.md"
+# `scopecraft setup` writes the config and redaction profile from these (D23).
+"config.example.yaml" = "scopecraft/templates/config.example.yaml"
+"redaction/default.example.yaml" = "scopecraft/templates/default.example.yaml"
 
 [tool.ruff]
 line-length = 100

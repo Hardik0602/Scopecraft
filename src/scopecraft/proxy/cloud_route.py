@@ -173,6 +173,8 @@ async def cloud_status_payload(config: GlobalConfig, runtime: CloudRuntime) -> d
             "maxRequestsPerMinute": usage.max_requests_per_minute,
         },
         "modelList": None,
+        # The local model ids this proxy was started with, for `scopecraft models` (D23).
+        "localModels": {"main": config.local.model, "second": config.local.second_model},
     }
     if cloud.enabled and runtime.client.key_present:
         try:

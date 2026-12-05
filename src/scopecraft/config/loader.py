@@ -79,8 +79,8 @@ def load_global(path: Path | None = None, *, allow_non_loopback: bool = False) -
                 Problem(
                     "",
                     "file not found",
-                    f"copy {EXAMPLE_CONFIG_NAME} to {source} and edit it, "
-                    f"or point {paths.CONFIG_ENV_VAR} at your config file",
+                    f"run `scopecraft setup` (or copy {EXAMPLE_CONFIG_NAME} to {source} "
+                    f"and edit it), or point {paths.CONFIG_ENV_VAR} at your config file",
                 )
             ],
         ) from None

@@ -234,7 +234,11 @@ class LocalConfig(ConfigModel):
     # The local route sends content unredacted, so its endpoint must be on this
     # machine unless the user explicitly says otherwise (M6).
     allow_non_loopback: bool = False
-    model: str = Field(default="gemma-4-26b-a4b-it-qat-mlx", min_length=1)
+    # The id LM Studio's server lists for the model (`GET /v1/models`), not its file name (D22).
+    model: str = Field(default="google/gemma-4-26b-a4b-qat", min_length=1)
+    # An optional second local model the user can pick per chat in OpenCode (the
+    # `local2` model in opencode.json); same server and context limit (D23).
+    second_model: str | None = Field(default=None, min_length=1)
     max_context_tokens: int = Field(default=16384, ge=1024)
     # How long the proxy waits for LM Studio on one request (connect, and each read).
     request_timeout_seconds: int = Field(default=300, ge=1, le=3600)
@@ -260,6 +264,19 @@ class LocalConfig(ConfigModel):
                 "these fields"
             )
         return value
+
+    @field_validator("model", "second_model")
+    @classmethod
+    def _model_id(cls, value: str | None) -> str | None:
+        if value is not None and (value != value.strip() or any(c.isspace() for c in value)):
+            raise ValueError("a model id has no spaces (copy it as LM Studio's server lists it)")
+        return value
+
+    @model_validator(mode="after")
+    def _second_differs(self) -> LocalConfig:
+        if self.second_model is not None and self.second_model == self.model:
+            raise ValueError("local.secondModel must differ from local.model")
+        return self
 
     @model_validator(mode="after")
     def _endpoint_is_loopback(self) -> LocalConfig:

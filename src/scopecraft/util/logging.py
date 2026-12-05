@@ -56,7 +56,10 @@ VOCABULARY: Mapping[str, frozenset[str]] = {
     ),
     # the user's answer for one cloud payload (proxy/approval.py)
     "approval": frozenset({"approved", "denied", "timeout", "error", "skipped_by_config"}),
-    "route": frozenset({"local", "cloud", "none"}),
+    # "proxy": the proxy answered by itself (`/sc-models`, D23); no model was asked
+    "route": frozenset({"local", "cloud", "none", "proxy"}),
+    # which local model a local request used (D23)
+    "local_model": frozenset({"main", "second"}),
     "cloud": frozenset({"allowed", "blocked"}),
     "reason": frozenset(
         {
@@ -103,6 +106,8 @@ VOCABULARY: Mapping[str, frozenset[str]] = {
             "bad_host",
             "bad_body",
             "not_found",
+            # the chat picked the second local model, but none is set (D23)
+            "no_second_model",
         }
     ),
     "error": frozenset(
@@ -197,6 +202,7 @@ FIELD_ORDER: tuple[str, ...] = (
     "attempts",
     "model_index",
     "port",
+    "local_model",
 )
 FIELDS = frozenset(FIELD_ORDER)
 

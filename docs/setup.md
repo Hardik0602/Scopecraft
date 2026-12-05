@@ -100,13 +100,21 @@ Homebrew is a free installer for developer tools. Installing it also installs Ap
    brew install anomalyco/tap/opencode-v2
    ```
 
+   If it stops with `Refusing to load formula anomalyco/tap/opencode-v2 from untrusted tap` (newer Homebrew versions ask you to trust a tap first), allow this one formula and run the install line again:
+
+   ```bash
+   brew trust --formula anomalyco/tap/opencode-v2
+   ```
+
+   Installing pipx may also print `Warning: These files were overwritten during the brew link step` and change which Python `python3` runs. That is fine for Scopecraft; step 14.7 says how to put it back when you remove everything.
+
 6. Check:
 
    ```bash
    opencode --version
    ```
 
-   It prints a version such as `opencode v2.3.2`. Scopecraft was tested with OpenCode 2.3.2.
+   It prints a version such as `opencode v2.4.4`. Scopecraft was tested with OpenCode 2.3.2 and 2.4.4.
 
 ---
 
@@ -114,8 +122,8 @@ Homebrew is a free installer for developer tools. Installing it also installs Ap
 
 Download each app from its official website, open the downloaded file, and drag the app into your **Applications** folder. The first time you open each one, macOS may ask whether you are sure: click **Open**.
 
-- **LM Studio** (lmstudio.ai): runs the AI model on your Mac.
-- **OpenChamber**: the desktop app for OpenCode, where you chat with the assistant. Get it from its official website or GitHub releases page. Scopecraft was tested with OpenChamber 2.7.3. It uses the OpenCode you installed in step 1.
+- **LM Studio** (lmstudio.ai/download): runs the AI model on your Mac. The same company also makes another app, **Bionic**; make sure the file you download is LM Studio (for example `LM-Studio-0.4.29-...-arm64.dmg`).
+- **OpenChamber** (openchamber.dev/download, or the releases page at github.com/openchamber/openchamber/releases; on an Apple silicon Mac pick the file ending in `mac-arm64.dmg`): the desktop app for OpenCode, where you chat with the assistant. Scopecraft was tested with OpenChamber 2.7.3 and 2.8.2. It uses the OpenCode you installed in step 1.
 - **Obsidian** (obsidian.md): to read the ServiceNow documentation and see your project's mind map.
 
 ---
@@ -174,13 +182,14 @@ LM Studio's screens change a little between versions; if a label below is slight
 
 1. Open **LM Studio**. If it offers a first-run tour or to download a starter model, you can skip it.
 2. Click the **Discover** (magnifying glass) icon on the left. Search for the model for your Mac's memory and download it:
-   - **24 GB or more:** `gemma-4-26b-a4b-it-qat-mlx` (about 15 GB).
-   - **16 GB:** `qwen2.5-coder-14b-instruct-mlx` (about 8 GB). You also change one setting for it in step 5.
+   - **24 GB or more:** Gemma 4 26B A4B QAT, `google/gemma-4-26b-a4b-qat` (about 15 GB).
+   - **16 GB:** Qwen2.5 Coder 14B Instruct, MLX (about 8 GB).
+   - **Optional, a second model:** you can also download a second, smaller model (for example the Qwen one on a 24 GB Mac) and pick it per chat (step 11). Only one large model fits in memory at a time, so LM Studio switches between them when you change.
 
-   The download takes a while. Pick the **MLX** version if several are offered.
+   The download takes a while. Pick the **MLX** version if several are offered (LM Studio may pick it by itself).
 3. Click the **Developer** icon on the left. (If you do not see it, switch LM Studio's mode at the bottom of the window to **Developer** or **Power User**.)
 4. At the top, click **Select a model to load** and choose the model you downloaded. In the load settings, set **Context Length** to **16384**, turn on the option to remember these settings for this model (so LM Studio always loads it that way), and click **Load Model**.
-5. Start the server: switch **Status** to **Running** (or click **Start Server**). It shows the address `http://127.0.0.1:1234`. Leave **Serve on Local Network** off.
+5. Start the server: switch **Status** to **Running** (or click **Start Server**). It shows the address `http://127.0.0.1:1234`. Leave **Serve on Local Network** off. Loading the model in a normal chat does not start the server; it must be started here, in the **Developer** view.
 
 Check in Terminal:
 
@@ -188,7 +197,7 @@ Check in Terminal:
 curl -s http://127.0.0.1:1234/v1/models
 ```
 
-The output contains the model's name. If it prints nothing, the server is not running.
+If it prints nothing, the server is not running. Otherwise it lists the models the server offers, each after `"id":`. Find the id of the model you loaded, for example `"id": "google/gemma-4-26b-a4b-qat"`, Step 5 lists these ids for you to pick from. (An id with `embed` in it is not a chat model; Scopecraft leaves it out.)
 
 **Leave LM Studio open** whenever you use Scopecraft.
 
@@ -196,30 +205,24 @@ The output contains the model's name. If it prints nothing, the server is not ru
 
 ## 5. Create the settings file
 
-Scopecraft's settings live in a hidden folder named `.scopecraft` in your home folder. Create it and copy the settings template there:
+Scopecraft's settings live in a hidden folder named `.scopecraft` in your home folder. With LM Studio's server still running (step 4), create them:
 
 ```bash
-mkdir -p ~/.scopecraft/redaction && chmod 700 ~/.scopecraft
+scopecraft setup
 ```
 
-```bash
-cp ~/scopecraft/config.example.yaml ~/.scopecraft/config.yaml
-```
+It lists the models LM Studio serves, numbered, then asks four questions. Press Return to keep the value in brackets.
 
-Open the file in TextEdit:
+1. **ServiceNow release family**, in lower case (for example `zurich`). If you are not sure, keep `brazil`.
+2. **Main local model:** type the number of the model you loaded in step 4.
+3. **Second local model:** the number of a second model you can pick per chat, or `-` for none (you can add one later).
+4. **Cloud model:** press Return to keep `openai/gpt-oss-120b`. It is used only if you set up the cloud key in step 6 and allow the cloud for a project.
 
-```bash
-open -e ~/.scopecraft/config.yaml
-```
+It prints `Settings written to /Users/<you>/.scopecraft/config.yaml` and the three models. It also creates the redaction profile used in step 6. If LM Studio is not answering, it says so and you type the ids instead (as `curl` printed them in step 4).
 
-**Before typing in TextEdit:** in its menu bar choose **Edit > Substitutions** and untick **Smart Quotes** and **Smart Dashes**. Curly quotes and long dashes break this kind of file.
+The ids must be exactly what LM Studio's server lists. If they do not match, the proxy asks LM Studio for a model it has not loaded: LM Studio then tries to load a second copy and usually stops with `insufficient system resources`.
 
-Change only these values, and only the text after the colon (keep the spaces at the start of each line exactly as they are; never use the Tab key):
-
-- **The ServiceNow release.** Near the top, `release: brazil`. If your ServiceNow instance runs a different release family (for example `zurich`), replace `brazil` with that name, in lower case. If you are not sure, keep `brazil`.
-- **Only if your Mac has 16 GB:** find the line starting with `model: gemma-4-26b-a4b-it-qat-mlx` (under `local:`) and replace the model name with `qwen2.5-coder-14b-instruct-mlx`.
-
-Save (**Cmd + S**) and close TextEdit. Never put an API key or password in this file.
+**Change the models any time** with `scopecraft models set` (it asks the same questions, with your current models as the defaults), then restart the proxy (step 8). `scopecraft models` shows the current ones. Other settings (see the comments in the file) can be changed by editing `~/.scopecraft/config.yaml`; never put an API key or password in it.
 
 To see the hidden folder in Finder: open your home folder and press **Cmd + Shift + .** (period). Press it again to hide such folders.
 
@@ -229,15 +232,13 @@ To see the hidden folder in Finder: open your home folder and press **Cmd + Shif
 
 ### Redaction profile
 
-When Scopecraft sends a request to a cloud model, it first replaces confidential names (your company, products, internal systems, custom tables) with placeholders. The **redaction profile** is the list of those names. Copy the template:
-
-```bash
-cp ~/scopecraft/redaction/default.example.yaml ~/.scopecraft/redaction/default.yaml
-```
+When Scopecraft sends a request to a cloud model, it first replaces confidential names (your company, products, internal systems, custom tables) with placeholders. The **redaction profile** is the list of those names. `scopecraft setup` (step 5) created it from a template. Open it:
 
 ```bash
 open -e ~/.scopecraft/redaction/default.yaml
 ```
+
+**Before typing in TextEdit:** in its menu bar choose **Edit > Substitutions** and untick **Smart Quotes** and **Smart Dashes**. Curly quotes and long dashes break this kind of file.
 
 The template contains made-up example names (`Acme Widgets`, `Project Bluebird`, `acme`). For a first test with made-up files, keep them as they are and close the file. Before you use Scopecraft on real work, replace them with your own company and product names under `terms:` and `termWords:`, one per line, each line starting with two spaces, a dash and a space (like the examples). The comments in the file (lines starting with `#`) explain each list.
 
@@ -299,7 +300,7 @@ Open a **new Terminal window** (Cmd + N) just for the proxy and start it:
 scopecraft proxy start
 ```
 
-If you stored a cloud key in step 6, it first prints `Reading the cloud key from the Keychain item 'groq' ...` and macOS asks whether `security` may use the item (it may ask for your Mac's login password): click **Allow**, not **Always Allow**. Without a key, the cloud is simply not used (click **Deny**, or skip step 6).
+If you stored a cloud key in step 6, it first prints `Reading the cloud key from the Keychain item 'groq' ...` and macOS asks whether `security` may use the item (it may ask for your Mac's login password): click **Allow**, not **Always Allow**. Without a key (you skipped that part of step 6), no macOS window appears: the proxy prints `warning: no cloud key: there is no Keychain item with service 'groq'` and the cloud is simply not used. That is expected.
 
 It prints `scopecraft proxy 0.1.0 listening on http://127.0.0.1:8787`, the local model, and a `cloud:` line saying where the key came from, such as `key from the Keychain item 'groq'` (it never shows the key). Then it waits and prints one line for each request (which project, local or cloud, sizes; never your text).
 
@@ -318,7 +319,7 @@ scopecraft doctor
 It checks the whole setup, one line each:
 
 - `[ OK ]`: fine.
-- `[WARN]`: worth reading; a `fix:` line under it says what to do. `cloud key` says the proxy reads the key from the Keychain (doctor never reads it). If it warns that `GROQ_API_KEY` is set in this shell, remove any `export GROQ_API_KEY` line from `~/.zprofile` or `~/.zshrc` and open a new window.
+- `[WARN]`: worth reading; a `fix:` line under it says what to do. If you skipped the cloud key in step 6, a `cloud` warning that the proxy has no key is expected; ignore it. `cloud key` says the proxy reads the key from the Keychain (doctor never reads it). If it warns that `GROQ_API_KEY` is set in this shell, remove any `export GROQ_API_KEY` line from `~/.zprofile` or `~/.zshrc` and open a new window.
 - `[SKIP]`: does not apply yet. Outside a project folder, `project` and `opencode` are skipped.
 - `[FAIL]`: must be fixed; follow its `fix:` line.
 
@@ -375,13 +376,16 @@ Settings are saved in the project's hidden `.scopecraft` folder. To change them 
 
 1. Make sure LM Studio's server is running (step 4) and the proxy window is open (step 8).
 2. Open **OpenChamber**. Click **+** next to **Projects** and choose the project folder (`acme-widgets` in your home folder).
-3. Start a new chat. The model shown at the bottom should be `gemma-4-26b-a4b-it-qat-mlx (local, via scopecraft)` (or the Qwen model on a 16 GB Mac).
+3. Start a new chat. The model shown at the bottom should be your main model from step 5 followed by `(local, via scopecraft)`, for example `google/gemma-4-26b-a4b-qat (local, via scopecraft)`. If you chose a second model, the model list offers it too; pick it for a chat when you want it.
 4. Ask: *How do I call a script include from a client script with GlideAjax?*
-   - The assistant searches the documentation (you see a `search_vault` step), usually opens the best note, then answers. A local answer takes from a few seconds to about a minute.
+   - The assistant searches the documentation (you see a `search_vault` step), usually opens the best note, then answers. A local answer takes from a few seconds to about two minutes.
+   - A local model can still name a class or method that does not exist. Check important details against the documentation before you rely on them.
    - The proxy window shows lines such as `event=request project=p-... route=local ... status=200`.
 5. Ask: *Record that decision in the project state.*
    - The assistant runs `scopecraft state add ...` and reports an id such as `e-0001`.
    - In Obsidian, open the `projects` folder, then your project's folder, then `mindmap.canvas`: the decision appears on the map.
+
+To see which models Scopecraft uses, send `/sc-models` in a chat: the proxy answers by itself (no model is asked) and says how to change them. `/sc-models` only shows them; change them with `scopecraft models set` in Terminal. Every cloud approval also names the model the text would go to.
 
 That is a working session. You can also use OpenCode in Terminal instead of OpenChamber: `cd` into the project folder and run `opencode`.
 
@@ -460,7 +464,8 @@ It prints `0` too. If the first check says `0` and the second does not, the help
 **Changes:**
 
 - **Update Scopecraft:** get the new files (download the ZIP again and replace `~/scopecraft` with it, or run `git pull` inside `~/scopecraft`), then `pipx install --force --pip-args="-c $HOME/scopecraft/constraints.txt" ~/scopecraft`. Existing projects keep working. A project's `AGENTS.md` is never overwritten; to get a newer one, delete it and run `scopecraft init` in the project again.
-- **Change the ServiceNow release:** edit `release:` in `~/.scopecraft/config.yaml` (step 5), then `scopecraft vault sync`. The old release's folder stays in the vault until you delete it.
+- **Change the models:** `scopecraft models set` in Terminal (or with flags, for example `scopecraft models set --second <id>` or `--no-second`). It keeps your settings file's comments, saves the old file as `config.yaml.bak`, and updates the model list in each project's `opencode.json`. Then restart the proxy (Ctrl + C, `scopecraft proxy start`) and start a new chat; quit and reopen OpenChamber if its model list did not change. `scopecraft models` shows the current models and whether the running proxy uses them.
+- **Change the ServiceNow release:** edit `release:` in `~/.scopecraft/config.yaml`, then `scopecraft vault sync`. The old release's folder stays in the vault until you delete it.
 - **Add your own notes:** put markdown files in the `custom` folder inside `~/Obsidian/ServiceNowVault` (create it if missing), then `scopecraft vault reindex`. Search results label them as your own notes, never as official documentation.
 - **Leave parts of the documentation out:** set `docs.exclude` in the config (examples are in the file), then `scopecraft vault sync`.
 - **Change a project's settings:** run `scopecraft init` in the project again.
@@ -475,9 +480,13 @@ It prints `0` too. If the first check says `0` and the second does not, the help
 | `zsh: command not found: brew` | Homebrew's "Next steps" commands were not run | Run the three commands in step 1, item 3, then quit and reopen Terminal |
 | `scopecraft: command not found` in Terminal | Terminal was not restarted after `pipx ensurepath` | Quit Terminal (Cmd + Q), reopen it; if it persists, run `pipx ensurepath` again and reopen |
 | The assistant says `scopecraft` is not found | OpenChamber was open before step 3 | Quit OpenChamber (Cmd + Q) and open it again |
-| `doctor`: the global config is invalid | A typo or a curly quote in `config.yaml` | Read the field name in the message, fix that line (step 5); or copy the template again and redo step 5 |
+| `doctor`: the global config is invalid | A typo or a curly quote in `config.yaml` | Read the field name in the message and fix that line in `~/.scopecraft/config.yaml`; or rename the file (for example to `config.yaml.old`) and run `scopecraft setup` again |
 | `doctor`: `local model server` not reachable or warns about the context | LM Studio's server is off, or the model is loaded with less than 16384 | Redo step 4, items 4 and 5 |
 | Answers stop part-way through | Same: context below 16384 | Reload the model with Context Length 16384 (step 4) |
+| `doctor` or `proxy start`: `local model server: reachable, but ... is not listed (served: ...)`; or the chat says `Failed to load model ... insufficient system resources` | The main model id in your settings is not the id LM Studio's server uses for the loaded model, so LM Studio tries to load a second copy | Run `scopecraft models set` and pick the model by its number, then stop the proxy (Ctrl + C) and start it again |
+| `doctor`: `second local model` not served; or a chat on the second model fails to load it | That model is not downloaded or loaded in LM Studio, or its id changed | Load it in LM Studio (step 4), or change or drop it with `scopecraft models set` |
+| A chat says `this chat uses the second local model (local2), but local.secondModel is not set` | The chat picked the second model, but none is set (or it was removed) | Pick the main model in the chat, or set a second one with `scopecraft models set` and restart the proxy |
+| `scopecraft setup`: the config `already exists` | Setup only creates the settings | Use `scopecraft models set` to change the models, or edit the file |
 | `proxy start`: the port is already in use | A proxy is already running in another window | Use that window, or stop it there with Ctrl + C first |
 | `doctor`: `proxy` not running | The proxy window was closed or stopped | Start it again (step 8) |
 | `doctor`: `opencode` FAIL, other models listed | OpenCode's own global settings allow other model providers, which would let requests bypass the proxy | Ask whoever set up OpenCode to remove `provider.use` allow rules from its global config; then run `scopecraft doctor` again |
@@ -485,7 +494,7 @@ It prints `0` too. If the first check says `0` and the second does not, the help
 | `doctor`: `opencode` WARN, `opencode models` failed | OpenCode's background service did not start | Run `opencode models` in the project folder to see the error; restart the Mac if it persists |
 | `doctor`: the search_vault server command does not exist | Scopecraft was reinstalled differently since the project was set up | Delete `opencode.json` in the project folder and run `scopecraft init` again |
 | The assistant does not search the documentation | It decides on its own | Ask it to search the docs first |
-| A request is refused, and the proxy log shows `route=none` and `trigger=context_overflow` | The conversation got too long for the local model, and the cloud is off | Type `/compact` in the chat, or start a new chat |
+| A request is refused with `the request is about ... tokens, more than local.maxContextTokens` (code `context_overflow`; the proxy log shows `route=none` and `trigger=context_overflow`) | The conversation got too long for the local model, and the cloud is off. It often happens right after a long answer was cut off and OpenCode asked the model to continue | Type `/compact` in the chat and ask again, or start a new chat |
 | The proxy log shows `cloud=blocked reason=...` | The request was kept off the cloud (see below) | Depends on the reason |
 
 Reasons in the proxy log (`reason=...`) and what to do:
@@ -680,6 +689,8 @@ rmdir ~/.local/bin ~/.local/share ~/.local/state ~/.local ~/.config ~/.cache
 
 Some of these may say `Directory not empty` or `No such file or directory`; that is fine.
 
+`brew uninstall pipx` also removes the Python Homebrew installed for it, and may warn that some `openssl` configuration files were not removed (you can remove the folder it names with `rm -rf`, or leave it). If `python3 --version` printed a Homebrew Python before you started (step 1 may have replaced it), `python3` may now run Apple's older one; link Homebrew's back with `brew unlink python@3.14 && brew link python@3.14` (use the version you had).
+
 ### 14.8 Remove Homebrew and git
 
 Only if Homebrew was not there before. This removes Homebrew and everything installed with it (including the Python that pipx used):
@@ -702,7 +713,7 @@ sudo rm -rf /Library/Developer/CommandLineTools
 
 ### 14.9 Undo the Terminal settings, and clean up
 
-Homebrew (step 1) and pipx (step 3) added lines to two hidden settings files in your home folder. Open each one in TextEdit:
+Homebrew (step 1), pipx (step 3) and sometimes LM Studio added lines to two hidden settings files in your home folder. Open each one in TextEdit:
 
 ```bash
 open -e ~/.zprofile
@@ -716,6 +727,7 @@ open -e ~/.zshrc
 
 - a line containing `brew shellenv`, and an empty line just above it;
 - a line starting with `# Created by` that mentions `pipx`, and the line right after it containing `.local/bin`;
+- if LM Studio added it (it can do so by itself): the lines from `# Added by LM Studio CLI (lms)` to `# End of LM Studio CLI section`, including the `.lmstudio/bin` line between them;
 - if you did the optional step at the end of step 11: the line `# Scopecraft: no OpenCode model list download` and the two `export OPENCODE_DISABLE_...` lines after it. Also run `launchctl unsetenv OPENCODE_DISABLE_FREE_MODELS` and `launchctl unsetenv OPENCODE_DISABLE_MODELS_FETCH`.
 
 Leave every other line alone. If a file did not exist before you started and is now empty, you can delete it (for example `rm ~/.zprofile`).

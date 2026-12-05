@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -19,9 +20,19 @@ from scopecraft.config.loader import (
     load_project,
 )
 from scopecraft.config.models import GlobalConfig, split_listen
-from scopecraft.doctor import Status, check_local_server, run_doctor
+from scopecraft.config.registry import RegistryError
+from scopecraft.doctor import Status, check_local_server, check_second_model, run_doctor
 from scopecraft.mcp.server import run_stdio
-from scopecraft.opencode_config import OPENCODE_FILE_NAME
+from scopecraft.models_setup import (
+    ModelChoice,
+    SetupError,
+    create_global_config,
+    refresh_registered_projects,
+    running_models,
+    save_models,
+    served_models,
+)
+from scopecraft.opencode_config import OPENCODE_FILE_NAME, provider_models
 from scopecraft.project_init import (
     AGENTS_FILE_NAME,
     Answers,
@@ -342,6 +353,289 @@ def _project_or_exit(config: GlobalConfig, project_dir: Path) -> EffectiveConfig
         )
         raise typer.Exit(code=1)
     return effective_config(config, context)
+
+
+# --- setup and the three model names (D23) ------------------------------------------
+
+_SecondOption = Annotated[
+    str | None, typer.Option("--second", help="Second local model id (picked per chat).")
+]
+_NoSecondOption = Annotated[bool, typer.Option("--no-second", help="Use no second local model.")]
+_MainOption = Annotated[
+    str | None, typer.Option("--main", help="Main local model id, as LM Studio's server lists it.")
+]
+_CloudOption = Annotated[str | None, typer.Option("--cloud", help="Cloud model id.")]
+
+
+def _show_served(endpoint: str, served: list[str] | None) -> None:
+    if served is None:
+        typer.echo(
+            f"LM Studio is not answering at {endpoint}, so its models cannot be listed. Type "
+            "the ids (docs/setup.md step 4 shows how to find them), or start its server "
+            "and run this again."
+        )
+    elif not served:
+        typer.echo("LM Studio is running but serves no chat model yet (load one first).")
+    else:
+        typer.echo("LM Studio serves these models:")
+        for number, model in enumerate(served, start=1):
+            typer.echo(f"  {number}. {model}")
+
+
+def _ask_model(
+    label: str, served: list[str] | None, default: str | None, *, optional: bool = False
+) -> str | None:
+    """Ask for one model id: a number from `served`, an id, or (optional) '-' for none."""
+    hint = "number, id, or - for none" if optional else ("number or id" if served else "id")
+    shown_default = default if default is not None else ("-" if optional else "")
+    while True:
+        answer = _ask_text(f"{label} ({hint})", shown_default)
+        if optional and answer in {"-", ""}:
+            return None
+        if answer.isdigit() and served:
+            number = int(answer)
+            if 1 <= number <= len(served):
+                return served[number - 1]
+            typer.echo(f"Pick a number from 1 to {len(served)}, or type an id.")
+            continue
+        if not answer or any(char.isspace() for char in answer):
+            typer.echo("A model id has no spaces; copy it as LM Studio lists it.")
+            continue
+        return answer
+
+
+def _check_flags(second: str | None, no_second: bool) -> None:
+    if second is not None and no_second:
+        typer.echo("Error: use --second or --no-second, not both.", err=True)
+        raise typer.Exit(code=1)
+
+
+def _note_unserved(choice: ModelChoice, served: list[str] | None) -> None:
+    if not served:
+        return
+    for label, model in (("main", choice.main), ("second", choice.second)):
+        if model is not None and model not in served:
+            typer.echo(
+                f"Note: the {label} local model {model} is not served by LM Studio right now; "
+                "load it in LM Studio's Developer view before using it."
+            )
+
+
+def _pick_models(
+    defaults: ModelChoice,
+    served: list[str] | None,
+    *,
+    main: str | None,
+    second: str | None,
+    no_second: bool,
+    cloud: str | None,
+    ask: bool,
+) -> ModelChoice:
+    """Flags win; questions only for what the flags leave open, and only when `ask`."""
+    if ask and main is None:
+        main = _ask_model("Main local model", served, defaults.main)
+    if ask and second is None and not no_second:
+        second = _ask_model("Second local model", served, defaults.second, optional=True)
+        no_second = second is None
+    if ask and cloud is None:
+        cloud = _ask_model("Cloud model", None, defaults.cloud)
+    return ModelChoice(
+        main=main if main is not None else defaults.main,
+        second=None if no_second else (second if second is not None else defaults.second),
+        cloud=cloud if cloud is not None else defaults.cloud,
+    )
+
+
+@app.command()
+def setup(
+    release: Annotated[
+        str | None, typer.Option("--release", help="ServiceNow release family, e.g. brazil.")
+    ] = None,
+    main: _MainOption = None,
+    second: _SecondOption = None,
+    no_second: _NoSecondOption = False,
+    cloud: _CloudOption = None,
+    yes: Annotated[
+        bool, typer.Option("--yes", "-y", help="Do not ask: use the flags and the defaults.")
+    ] = False,
+) -> None:
+    """Create ~/.scopecraft/config.yaml: release and the three model names.
+
+    Lists the models LM Studio serves so you can pick by number. Also copies the
+    redaction profile template if there is none. Never overwrites an existing config:
+    change the models later with `scopecraft models set`.
+    """
+    _check_flags(second, no_second)
+    target = paths.global_config_path()
+    if target.exists():
+        typer.echo(
+            f"Error: {target} already exists. Change the models with `scopecraft models set`.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    interactive = not yes and _stdin_is_terminal()
+    if not interactive and not yes:
+        typer.echo("Error: no terminal to ask in; pass the values as flags with --yes.", err=True)
+        raise typer.Exit(code=1)
+    template = GlobalConfig()
+    defaults = ModelChoice(template.local.model, None, template.cloud.model)
+    served = served_models(template.local.endpoint)
+    if interactive:
+        _show_served(template.local.endpoint, served)
+        if release is None:
+            release = _ask_text(
+                "ServiceNow release family (lower case; keep brazil if unsure)",
+                template.instance.release,
+            )
+    choice = _pick_models(
+        defaults,
+        served,
+        main=main,
+        second=second,
+        no_second=no_second,
+        cloud=cloud,
+        ask=interactive,
+    )
+    try:
+        written = create_global_config(release or template.instance.release, choice)
+    except SetupError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(f"Settings written to {written.config_path}")
+    _print_choice(choice)
+    _note_unserved(choice, served)
+    state = "created from the template" if written.profile_created else "already there, kept"
+    typer.echo(f"Redaction profile: {written.profile_path} ({state})")
+    typer.echo(
+        f"Next: add your company terms to {written.profile_path} (docs/setup.md step 6). "
+        "Change the models any time with `scopecraft models set`."
+    )
+
+
+def _print_choice(choice: ModelChoice) -> None:
+    typer.echo(f"  main local model:   {choice.main}")
+    typer.echo(f"  second local model: {choice.second or 'none'}")
+    typer.echo(f"  cloud model:        {choice.cloud}")
+
+
+models_app = typer.Typer(
+    help="Show or change the three model names (main local, second local, cloud).",
+    invoke_without_command=True,
+)
+app.add_typer(models_app, name="models")
+
+
+def _current_choice(config: GlobalConfig) -> ModelChoice:
+    return ModelChoice(config.local.model, config.local.second_model, config.cloud.model)
+
+
+@models_app.callback()
+def models_root(ctx: typer.Context) -> None:
+    """Show the models (same as `scopecraft models show`) when no subcommand is given."""
+    if ctx.invoked_subcommand is None:
+        models_show()
+
+
+@models_app.command("show")
+def models_show() -> None:
+    """Show the three models, whether LM Studio serves them and what the proxy uses."""
+    config = _load_config()
+    choice = _current_choice(config)
+    served = served_models(config.local.endpoint)
+
+    def local_state(model: str | None) -> str:
+        if model is None:
+            return ""
+        if served is None:
+            return "  (LM Studio not reachable)"
+        return "  (served by LM Studio)" if model in served else "  (NOT served by LM Studio)"
+
+    typer.echo(f"main local model:   {choice.main}{local_state(choice.main)}")
+    typer.echo(f"second local model: {choice.second or 'none'}{local_state(choice.second)}")
+    typer.echo(f"cloud model:        {choice.cloud}")
+    running = running_models(config)
+    if running is None:
+        typer.echo("proxy: not running (or too old to report its models)")
+    elif running == choice:
+        typer.echo("proxy: running with these models")
+    else:
+        typer.echo(
+            "proxy: running with other models; restart it to use these "
+            "(Ctrl-C in its window, then `scopecraft proxy start`)"
+        )
+    typer.echo("Change them with `scopecraft models set`; in a chat, /sc-models shows them.")
+
+
+@models_app.command("set")
+def models_set(
+    main: _MainOption = None,
+    second: _SecondOption = None,
+    no_second: _NoSecondOption = False,
+    cloud: _CloudOption = None,
+) -> None:
+    """Change the model names. With no flags it asks, listing what LM Studio serves.
+
+    Keeps every comment in config.yaml (a copy of the old file is kept as
+    config.yaml.bak), then updates the model list in each registered project's
+    opencode.json. Restart the proxy afterwards.
+    """
+    _check_flags(second, no_second)
+    config = _load_config()
+    any_flag = main is not None or second is not None or no_second or cloud is not None
+    if not any_flag and not _stdin_is_terminal():
+        typer.echo(
+            "Error: no terminal to ask in; pass --main, --second/--no-second or --cloud.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    served = served_models(config.local.endpoint)
+    if not any_flag:
+        _show_served(config.local.endpoint, served)
+    current = _current_choice(config)
+    choice = _pick_models(
+        current,
+        served,
+        main=main,
+        second=second,
+        no_second=no_second,
+        cloud=cloud,
+        ask=not any_flag,
+    )
+    if choice == current:
+        typer.echo("No change.")
+        return
+    try:
+        new_config = save_models(choice)
+    except SetupError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(f"Saved in {paths.global_config_path()} (old copy: config.yaml.bak):")
+    _print_choice(choice)
+    _note_unserved(choice, served)
+    _report_refresh(new_config)
+    typer.echo(
+        "Next: restart the proxy (Ctrl-C in its window, then `scopecraft proxy start`) and "
+        "start a new chat. OpenChamber may need a restart to show a changed model list."
+    )
+
+
+def _report_refresh(config: GlobalConfig) -> None:
+    try:
+        results = refresh_registered_projects(config)
+    except RegistryError as exc:
+        typer.echo(f"Warning: the projects' {OPENCODE_FILE_NAME} files were not updated: {exc}")
+        return
+    skipped = False
+    for result in results:
+        text = result.outcome + (f" ({result.detail})" if result.detail else "")
+        typer.echo(f"  {result.path}: {text}")
+        skipped = skipped or result.outcome == "skipped"
+    if skipped:
+        typer.echo(
+            f"For a skipped {OPENCODE_FILE_NAME}, put this under the scopecraft provider's "
+            '"models" by hand:'
+        )
+        typer.echo(json.dumps(provider_models(config), indent=2))
 
 
 state_app = typer.Typer(help="Record project decisions in the append-only state log.")
@@ -727,12 +1021,15 @@ def proxy_start(
         )
         raise typer.Exit(code=1)
 
-    local = check_local_server(config)
-    if local.status is not Status.OK:
-        # LM Studio may be started after the proxy, so this is a warning only.
-        typer.echo(f"warning: {local.detail}", err=True)
-        if local.fix:
-            typer.echo(f"  fix: {local.fix}", err=True)
+    local_checks = [check_local_server(config)]
+    if config.local.second_model is not None:
+        local_checks.append(check_second_model(config))
+    for local in local_checks:
+        if local.status is Status.WARN:
+            # LM Studio may be started after the proxy, so this is a warning only.
+            typer.echo(f"warning: {local.detail}", err=True)
+            if local.fix:
+                typer.echo(f"  fix: {local.fix}", err=True)
 
     try:
         sock = bind_socket(host, port)
@@ -745,8 +1042,9 @@ def proxy_start(
         if cloud.api_key_keychain_service:
             typer.echo(
                 f"Reading the cloud key from {key_label(cloud)} "
-                "(macOS should now ask you to allow it; if no window appears, that item "
-                "does not ask before every read: see docs/setup.md step 6) ...",
+                "(if you stored a key, macOS should now ask you to allow it; if no window "
+                "appears, either there is no such item, which the next line then says, or "
+                "the item does not ask before every read: see docs/setup.md step 6) ...",
                 err=True,
             )
         loaded = load_key(cloud)
@@ -756,6 +1054,8 @@ def proxy_start(
     typer.echo(f"scopecraft proxy {__version__} listening on {base}")
     typer.echo(f"  project URL for OpenCode: {base}/p/<projectId>/v1")
     typer.echo(f"  local model: {config.local.model} at {config.local.endpoint}")
+    if config.local.second_model is not None:
+        typer.echo(f"  second local model: {config.local.second_model} (local2 in OpenCode)")
     typer.echo(f"  cloud: {_cloud_summary(config, loaded)}")
     if config.proxy.local_token:
         typer.echo(f"  callers must send the {TOKEN_HEADER} header (proxy.localToken)")

@@ -130,6 +130,8 @@ def run_doctor(
         checks += [Check(name, Status.SKIP, "needs a valid global config") for name in skipped]
     else:
         checks.append(check_local_server(config, http_client))
+        if config.local.second_model is not None:
+            checks.append(check_second_model(config, http_client))
         checks.append(check_proxy(config, http_client))
         checks.append(check_cloud(config, http_client))
         checks.append(check_cloud_key(config))
@@ -226,6 +228,37 @@ def check_local_server(config: GlobalConfig, http_client: httpx.Client | None = 
             f"download and load {model} in LM Studio, or set local.model to a served model",
         )
     return _check_loaded_context(config, http_client, url)
+
+
+def check_second_model(config: GlobalConfig, http_client: httpx.Client | None = None) -> Check:
+    """Is `local.secondModel` served? Only run when one is set (D23). The loaded context
+    is not checked: LM Studio may load it on first use, with its saved default."""
+    name = "second local model"
+    model = config.local.second_model
+    if model is None:
+        return Check(name, Status.SKIP, "local.secondModel is not set")
+    url = config.local.endpoint.rstrip("/") + "/models"
+    client = http_client or new_http_client()
+    try:
+        response = client.get(url)
+        payload = response.json() if response.status_code == 200 else None
+        served = [str(item["id"]) for item in payload["data"]] if payload else None
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        served = None
+    finally:
+        if http_client is None:
+            client.close()
+    if served is None:
+        return Check(name, Status.SKIP, "the local model server did not list its models (above)")
+    if model not in served:
+        return Check(
+            name,
+            Status.WARN,
+            f"{model} is not served (chats that pick it will fail)",
+            f"download and load {model} in LM Studio, or change it with "
+            "`scopecraft models set` (--no-second to drop it)",
+        )
+    return Check(name, Status.OK, f"{url} serves {model}")
 
 
 def _lmstudio_models_url(endpoint: str) -> str | None:
@@ -400,8 +433,9 @@ def check_cloud(config: GlobalConfig, http_client: httpx.Client | None = None) -
             Status.WARN,
             f"the running proxy has no key from {key_label(cloud)}, so every cloud request "
             "is refused",
-            "store the key as docs/setup.md step 6 says, then stop the proxy and start it again "
-            "(on a Mac it asks the Keychain, and macOS asks you to allow it)",
+            "without a key everything stays local, and this warning is expected; to use the "
+            "cloud, store the key as docs/setup.md step 6 says, then stop the proxy and start "
+            "it again (on a Mac it asks the Keychain, and macOS asks you to allow it)",
         )
     listing = data.get("modelList")
     if not isinstance(listing, dict):

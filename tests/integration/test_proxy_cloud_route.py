@@ -412,6 +412,14 @@ async def test_blocked_cloud_never_reaches_the_cloud(
     assert keyword.status_code == 200 and keyword.headers[ROUTE_HEADER] == "local"
     assert keyword.headers[CLOUD_HEADER] == f"blocked; reason={code}"
     assert big.status_code == 403 and "local.maxContextTokens" in big.json()["error"]["message"]
+    # The size is the cause, so the code names it; the block reason is still in the text.
+    assert big.json()["error"]["code"] == "context_overflow"
+    assert f"reason: {code}" in big.json()["error"]["message"]
+    # The router's refusal text already carries the prefix: it must appear once only.
+    for refused in (marker, big):
+        message = refused.json()["error"]["message"]
+        assert message.startswith("scopecraft proxy: ")
+        assert message.count("scopecraft proxy:") == 1
     assert proxy.cloud.requests == [] and proxy.approver.asked == []
 
 
