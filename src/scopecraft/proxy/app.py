@@ -366,7 +366,9 @@ def create_app(
             log_event("request", **meta, status=400, error=None, latency_ms=_ms_since(start))
             return _error(400, problem_text, "bad_body", headers)
 
-        if asks_models_info(body):
+        # A hidden agent's request (title, summary, compaction) asks for `loaded` (M10b).
+        background = requested_slot(body) == "loaded"
+        if asks_models_info(body) and not background:
             # The proxy answers by itself: no model call, nothing sent anywhere (D23).
             text = models_info_text(
                 config,
@@ -379,7 +381,9 @@ def create_app(
             reply_headers = {**headers, ROUTE_HEADER: "proxy"}
             return proxy_reply(text, stream=body.get("stream") is True, headers=reply_headers)
 
-        decision = decide_route(config, ctx, body, key_present=runtime.client.key_present)
+        decision = decide_route(
+            config, ctx, body, key_present=runtime.client.key_present, background=background
+        )
         headers = _decision_headers(decision)
         meta.update(
             cloud="blocked" if decision.block_code else "allowed",
@@ -412,7 +416,7 @@ def create_app(
                 recheck=recheck,
             )
 
-        follower = requested_slot(decision.body) == "loaded"  # a hidden agent
+        follower = background
         if follower:  # follow the chat's model
             followed = await local_models.resolve_loaded()
             model: str | None = followed

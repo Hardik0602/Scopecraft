@@ -269,11 +269,18 @@ def decide_route(
     body: dict[str, Any],
     *,
     key_present: bool = True,
+    background: bool = False,
 ) -> RouteDecision:
     """Apply the routing rules to one chat request. Never raises.
 
     `key_present` is False when the cloud key variable is not set; the cloud is
     then blocked with `cloud_no_key`, like any other block.
+
+    `background` marks a hidden agent's request (title, summary, compaction: the
+    `loaded` model, M10b). It carries the user's latest message, but `/cloud` and the
+    complex-architecture keywords are the user's wish for *their* request, so here they
+    are ignored (the marker is still removed); only the size rule can choose the cloud,
+    with the usual redaction and approval (D23, user decision 2026-12-06).
     """
     cloud = global_config.cloud
     enabled = set(cloud.triggers)
@@ -284,7 +291,7 @@ def decide_route(
     messages = body.get("messages")
     index = latest_user_index(messages)
     latest = messages[index] if isinstance(messages, list) and index is not None else None
-    asked = _has_marker(latest)
+    asked = _has_marker(latest) and not background
 
     clean = strip_cloud_markers(body)
     est = estimate_prompt_tokens(clean)
@@ -296,8 +303,10 @@ def decide_route(
         trigger = "user_request"
     elif est > max_context and "context_overflow" in enabled:
         trigger = "context_overflow"
-    elif "complex_architecture" in enabled and matches_architecture(
-        message_text(latest), cloud.complex_architecture_patterns
+    elif (
+        not background
+        and "complex_architecture" in enabled
+        and matches_architecture(message_text(latest), cloud.complex_architecture_patterns)
     ):
         trigger = "complex_architecture"
 

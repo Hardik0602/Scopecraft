@@ -270,7 +270,7 @@ def test_opencode_config_routes_everything_through_the_proxy(tmp_path: Path) -> 
         "output": 4096,
     }
     assert all(
-        a["model"] == {"providerID": "scopecraft", "model": "local"}
+        a["model"] == {"providerID": "scopecraft", "model": "loaded"}  # hidden agents (D23)
         for a in data["agents"].values()
     )
     assert set(data["agents"]) == {"title", "summary", "compaction", "general", "explore"}

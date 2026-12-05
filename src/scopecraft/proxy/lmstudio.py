@@ -29,6 +29,7 @@ Nothing here sends or logs prompt content.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections.abc import Callable
 from typing import Any
@@ -229,7 +230,9 @@ class ModelManager:
             if running is loop:
                 done()
             else:
-                loop.call_soon_threadsafe(done)
+                # A closed loop (the proxy is stopping) raises; then nothing waits.
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(done)
 
         return Lease(release)
 

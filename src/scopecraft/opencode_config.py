@@ -32,9 +32,9 @@ PROVIDER_ID = "scopecraft"
 MODEL_KEY = "local"
 #: The second local model's key; the proxy maps it to `local.secondModel` (D23).
 SECOND_MODEL_KEY = "local2"
-#: Offered with a second model: "whichever Scopecraft model is loaded now". The hidden
-#: agents are pinned to it, so a title or summary never makes LM Studio swap models
-#: (M10b; the proxy resolves it, proxy/lmstudio.py).
+#: "Whichever Scopecraft model is loaded now". The hidden agents are pinned to it, so a
+#: title or summary never makes LM Studio swap models, and the proxy can tell their
+#: requests apart (M10b; the proxy resolves it, proxy/lmstudio.py and router.py).
 LOADED_MODEL_KEY = "loaded"
 MCP_SERVER_NAME = "scopecraft"
 #: Answer size OpenCode asks for per request (it budgets the rest of the context itself).
@@ -76,8 +76,9 @@ def project_base_url(config: GlobalConfig, project_id: str) -> str:
 
 
 def provider_models(config: GlobalConfig) -> dict[str, Any]:
-    """The scopecraft provider's `models` entry: the main local model and, when one is
-    set, the second. Labels show the model ids so the user can tell them apart."""
+    """The scopecraft provider's `models` entry: the main local model, the second one
+    when set, and `loaded` (for the hidden agents). Labels show the model ids so the
+    user can tell them apart."""
     limit = {"context": config.local.max_context_tokens, "output": OUTPUT_LIMIT_TOKENS}
     models: dict[str, Any] = {
         MODEL_KEY: {"name": f"{config.local.model} (local, via scopecraft)", "limit": dict(limit)}
@@ -87,17 +88,20 @@ def provider_models(config: GlobalConfig) -> dict[str, Any]:
             "name": f"{config.local.second_model} (local, via scopecraft)",
             "limit": dict(limit),
         }
-        models[LOADED_MODEL_KEY] = {
-            "name": "whichever local model is loaded (via scopecraft)",
-            "limit": dict(limit),
-        }
+    models[LOADED_MODEL_KEY] = {
+        "name": "whichever local model is loaded (via scopecraft)",
+        "limit": dict(limit),
+    }
     return models
 
 
 def hidden_agent_model_key(config: GlobalConfig) -> str:
-    """The model the hidden agents and sub-agents are pinned to: `loaded` when there are
-    two local models (they then follow the chat's model), else `local`."""
-    return LOADED_MODEL_KEY if config.local.second_model is not None else MODEL_KEY
+    """The model the hidden agents and sub-agents are pinned to: always `loaded`. With
+    two local models they then follow the chat's model (no swaps); in every setup the
+    proxy can tell their requests apart, so `/cloud` and the keywords in the user's
+    message never send a title or summary to the cloud (D23, 2026-12-06)."""
+    del config  # the same in every setup; kept so callers need not change
+    return LOADED_MODEL_KEY
 
 
 def pinned_agents(config: GlobalConfig) -> dict[str, Any]:

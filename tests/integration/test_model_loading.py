@@ -65,6 +65,7 @@ class FakeLMStudio:
         self.native_api = native_api
         self.calls: list[tuple[str, str]] = []
         self.chats: list[str] = []
+        self.chat_bodies: list[dict[str, Any]] = []
         self.answering: dict[str, int] = {}
         self.unloaded_while_answering: list[str] = []
         self.hold: asyncio.Event | None = None
@@ -130,6 +131,7 @@ class FakeLMStudio:
     async def _chat(self, body: dict[str, Any]) -> httpx.Response:
         model = body["model"]
         self.chats.append(model)
+        self.chat_bodies.append(body)
         if not self.instances.get(model):
             return httpx.Response(400, json={"error": f"{model} is not loaded"})
         self.answering[model] = self.answering.get(model, 0) + 1
@@ -192,6 +194,7 @@ def _client(
     *,
     cloud: FakeCloud | None = None,
     approver: Approver | None = None,
+    extra: dict[str, Any] | None = None,
 ) -> httpx.AsyncClient:
     """The proxy app; with `cloud`, the project allows the cloud (a fake provider)."""
     root = tmp_path / "acme"
@@ -209,6 +212,7 @@ def _client(
         {
             "local": {"model": MAIN, "secondModel": SECOND, **(local or {})},
             "redaction": {"defaultProfile": str(tmp_path / "no-profile.yaml")},
+            **(extra or {}),
         }
     )
     runtime = None
@@ -524,3 +528,66 @@ def test_a_lease_is_released_once() -> None:
     lease.release()
     lease.release()
     assert released == [1]
+
+
+def test_a_release_after_the_proxy_stopped_is_quiet() -> None:
+    """Review of 8c5dff3, nit: releasing from a thread once the loop is closed."""
+    fake = FakeLMStudio({MAIN: CONTEXT})
+    config = GlobalConfig.model_validate({"local": {"model": MAIN, "secondModel": SECOND}})
+    manager = ModelManager(config.local, transport=httpx.MockTransport(fake))
+    loop = asyncio.new_event_loop()
+    lease = loop.run_until_complete(manager.acquire(MAIN))
+    loop.run_until_complete(manager.aclose())
+    loop.close()
+    lease.release()  # not on the (closed) loop: must not raise
+
+
+# --- background requests and the cloud triggers (D23, user decision 2026-12-06) ------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/cloud design the x_acme_widget integration",
+        "Design an architecture for the x_acme_widget integration with an event-driven "
+        "integration pattern across instances",
+    ],
+)
+async def test_a_title_request_ignores_cloud_and_keywords(tmp_path: Path, text: str) -> None:
+    """The user's `/cloud` or keywords are for their own request, not for the title that
+    OpenCode asks for at the same time: no second approval, nothing sent."""
+    fake = FakeLMStudio({MAIN: CONTEXT})
+    cloud, approver = FakeCloud(), Approver(answer=True)
+    config = {"cloud": {"complexArchitecturePatterns": ["architecture for"]}}
+    async with _client(tmp_path, fake, cloud=cloud, approver=approver, extra=config) as client:
+        title = await _chat(client, "scopecraft/loaded", text=text)
+        chat = await _chat(client, "scopecraft/local", text=text)
+    assert title.status_code == 200 and title.headers["X-Scopecraft-Route"] == "local"
+    assert "/cloud" not in str(fake.chat_bodies[0])  # the marker is removed all the same
+    assert chat.headers["X-Scopecraft-Route"] == "cloud"  # the user's own request: as before
+    assert len(approver.asked) == 1 and len(cloud.requests) == 1
+
+
+async def test_a_background_request_too_big_for_the_local_model_may_use_the_cloud(
+    tmp_path: Path,
+) -> None:
+    """Compaction of a long chat: the size rule still applies, through approval."""
+    fake = FakeLMStudio({MAIN: CONTEXT})
+    cloud, approver = FakeCloud(), Approver(answer=True)
+    limits = {"cloud": {"maxTokensPerMinute": 100000, "maxTokensPerDay": 1000000}}
+    async with _client(tmp_path, fake, cloud=cloud, approver=approver, extra=limits) as client:
+        response = await _chat(client, "scopecraft/loaded", text="x_acme_widget " * 6000)
+    assert response.headers["X-Scopecraft-Route"] == "cloud"
+    assert response.headers["X-Scopecraft-Trigger"] == "context_overflow"
+    assert len(approver.asked) == 1 and len(cloud.requests) == 1
+
+
+async def test_sc_models_in_a_background_request_is_not_answered_by_the_proxy(
+    tmp_path: Path,
+) -> None:
+    fake = FakeLMStudio({MAIN: CONTEXT})
+    async with _client(tmp_path, fake) as client:
+        title = await _chat(client, "scopecraft/loaded", text="/sc-models")
+        chat = await _chat(client, "scopecraft/local", text="/sc-models")
+    assert title.headers["X-Scopecraft-Route"] == "local" and fake.chats == [MAIN]
+    assert chat.headers["X-Scopecraft-Route"] == "proxy"

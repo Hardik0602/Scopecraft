@@ -169,7 +169,7 @@ def test_models_set_with_flags_updates_config_and_projects(
     config = load_global(path)
     assert (config.local.second_model, config.cloud.model) == (None, "openai/gpt-oss-20b")
     models = json.loads((root / "opencode.json").read_text())["providers"]["scopecraft"]["models"]
-    assert list(models) == ["local"]
+    assert list(models) == ["local", "loaded"]
 
 
 def test_models_set_asks_with_current_values_as_defaults(

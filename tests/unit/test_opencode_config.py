@@ -170,8 +170,10 @@ def test_the_second_model_is_offered_only_when_set(tmp_path: Path) -> None:
     assert {a["model"]["model"] for a in with_second["agents"].values()} == {"loaded"}
     assert with_second["model"] == "scopecraft/local"  # the default chat model
     without = build_opencode_config(_with_second(None), PID, tmp_path, command)
-    assert list(without["providers"]["scopecraft"]["models"]) == ["local"]
-    assert {a["model"]["model"] for a in without["agents"].values()} == {"local"}
+    assert list(without["providers"]["scopecraft"]["models"]) == ["local", "loaded"]
+    # One model or two, the hidden agents ask for `loaded`, so the proxy can tell their
+    # requests apart (D23, 2026-12-06).
+    assert {a["model"]["model"] for a in without["agents"].values()} == {"loaded"}
 
 
 def _write(tmp_path: Path, data: dict[str, Any]) -> Path:
@@ -248,13 +250,18 @@ def test_refresh_skips_a_linked_file_and_leaves_it(tmp_path: Path) -> None:
     assert (project / "opencode.json").is_symlink() and target.read_text() == text
 
 
-def test_refresh_moves_the_hidden_agents_back_when_the_second_model_goes(tmp_path: Path) -> None:
-    path = _write(tmp_path, build_opencode_config(_with_second(), PID, tmp_path, ["scopecraft"]))
-    data = json.loads(path.read_text())
-    data["agents"]["title"]["model"] = "scopecraft/loaded"  # the string form is handled too
-    path.write_text(render_opencode_config(data))
+def test_refresh_pins_old_projects_hidden_agents_to_loaded(tmp_path: Path) -> None:
+    """A project made before 2026-12-06 has its hidden agents on `local` (one model):
+    `models set` moves them to `loaded`, whatever form the entry has."""
+    data = build_opencode_config(_with_second(None), PID, tmp_path, ["scopecraft"])
+    for name, agent in data["agents"].items():
+        agent["model"] = (
+            "scopecraft/local" if name == "title" else {**agent["model"], "model": "local"}
+        )
+    del data["providers"]["scopecraft"]["models"]["loaded"]
+    path = _write(tmp_path, data)
     assert refresh_models(_with_second(None), tmp_path, PID).outcome == "updated"
     after = json.loads(path.read_text())
-    assert list(after["providers"]["scopecraft"]["models"]) == ["local"]
-    assert after["agents"]["title"]["model"] == "scopecraft/local"
-    assert {a["model"]["model"] for n, a in after["agents"].items() if n != "title"} == {"local"}
+    assert list(after["providers"]["scopecraft"]["models"]) == ["local", "loaded"]
+    assert after["agents"]["title"]["model"] == "scopecraft/loaded"
+    assert {a["model"]["model"] for n, a in after["agents"].items() if n != "title"} == {"loaded"}
