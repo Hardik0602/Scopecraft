@@ -185,11 +185,12 @@ def _uses_provider(model: Any, provider_id: str) -> bool:
 
 
 def _model_key(model: Any) -> str | None:
-    """The model key of an agent or default model entry (`local`, `loaded`, ...)."""
+    """The model key of an agent or default model entry (`local`, `loaded`, ...): the
+    part after the last `/`, as the proxy reads it (`upstream.requested_slot`)."""
     if isinstance(model, dict):
         key = model.get("model")
         return key if isinstance(key, str) else None
-    return model.split("/", 1)[1] if isinstance(model, str) and "/" in model else None
+    return model.rsplit("/", 1)[-1] if isinstance(model, str) and "/" in model else None
 
 
 def _has_rule(rules: Any, action: str, resource: str, effect: str) -> bool:
@@ -304,8 +305,9 @@ def inspect_opencode_config(data: Any, expected_url: str, project_dir: Path) -> 
         if old_pins:
             report.warnings.append(
                 f"background agents ({', '.join(old_pins)}) are not on the "
-                f"{LOADED_MODEL_KEY!r} model, so a /cloud message can also send its title or "
-                "summary to the cloud; run `scopecraft models set` (Enter keeps the models) "
+                f"{LOADED_MODEL_KEY!r} model, so a /cloud message can also send their "
+                "background requests to the cloud; run `scopecraft models set` (Enter keeps "
+                "the models) "
                 "to update this project"
             )
     policies = data.get("policies")

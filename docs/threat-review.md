@@ -370,3 +370,14 @@ These fixes are in `b6cfdef` and have not had a fresh-session review of their ow
 | 2 | nit | Guide §7.9 still said "The hidden agents stay on `local`", and §7.8 that `models set` re-pins "to `loaded` or `local`" | **Fixed (docs)** |
 | 3 | nit | A user who picks `loaded` for their own chat gets `/cloud` silently ignored (fails safe) | **Changed:** the entry is labelled "for background tasks only: whichever local model is loaded", and setup.md step 11 and guide §7.4 say `/cloud` and the keywords do nothing there (the proxy cannot tell such a chat from a hidden agent, so it cannot refuse instead). `::test_the_loaded_entry_says_it_is_for_background_tasks` |
 | 4 | nit | No test of a background `/cloud` with the cloud blocked | **Added:** `tests/unit/test_proxy_routing_rules.py::test_a_background_cloud_marker_is_answered_locally_not_refused[False/True]` and `::test_a_background_request_still_obeys_the_size_rule_and_blocks` (behaviour was already right; both pass on `a44c35e`) |
+
+## 21. Security review of the review-twenty fixes (fresh session, 2026-12-06, `a44c35e..d29465d`)
+
+`/security-review a44c35e..HEAD` (`f61ab38`, `d29465d`): **no blocking finding**; nothing in the range adds a way to reach the cloud, and the new doctor check only reports. User chose to fix findings 2 to 4 and keep finding 1 as a warning (2026-12-06):
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| 1 | low | Doctor only warns (exit 0) when a project's hidden agents are not on `loaded`, so the extra cloud send of a `/cloud` message (redacted; approval unless `requireApproval: false`) is easy to miss | **Accepted** (user): a failure would also make `scopecraft models set` skip the very projects it re-pins |
+| 2 | nit | The background size-rule test did not check that a blocked `context_overflow` is refused | **Fixed:** `tests/unit/test_proxy_routing_rules.py::test_a_background_request_still_obeys_the_size_rule_and_blocks` now asserts the refusal (it already held) |
+| 3 | nit | Only `proxy/app.py` stopped a background request from falling back to the cloud after a local error; `decide_route` still returned `cloud_on_local_error=True` | **Fixed:** the router clears it for background requests. `tests/unit/test_proxy_routing_rules.py::test_a_background_request_never_falls_back_to_the_cloud_on_a_local_error` (fails on `d29465d`); `::test_a_background_cloud_marker_is_answered_locally_not_refused[False]` tightened (fails on `d29465d`) |
+| 4 | nit | Doctor's `_model_key` split on the first `/` while the proxy uses the last (false warnings only), and the warning named only "title or summary" | **Fixed:** split on the last `/`; the warning says "background requests". `tests/unit/test_opencode_config.py::test_doctor_reads_the_model_key_like_the_proxy` and `::test_doctor_warns_when_the_hidden_agents_are_not_on_loaded` (both fail on `d29465d`) |

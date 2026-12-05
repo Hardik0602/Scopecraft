@@ -349,7 +349,7 @@ def test_a_background_cloud_marker_is_answered_locally_not_refused(
     ctx = _ctx(tmp_path, cfg, allowCloud=not blocked)
     d = decide_route(cfg, ctx, _body(_user("/cloud explain this")), background=True)
     assert (d.route, d.trigger, d.refuse) == ("local", None, False)
-    assert not d.cloud_on_local_error or not blocked
+    assert not d.cloud_on_local_error
     assert "/cloud" not in json.dumps(d.body)
     users = decide_route(cfg, ctx, _body(_user("/cloud explain this")))
     assert users.refuse is blocked and (users.route == "cloud") is not blocked
@@ -363,3 +363,17 @@ def test_a_background_request_still_obeys_the_size_rule_and_blocks(
     assert (allowed.route, allowed.trigger) == ("cloud", "context_overflow")
     blocked = decide_route(cfg, _ctx(tmp_path / "b", cfg, allowCloud=False), big, background=True)
     assert blocked.route == "local" and blocked.block_code == "allow_cloud_false"
+    # Review of a44c35e..d29465d, finding 2: blocked, the size rule refuses (403) as
+    # for the user's own requests; it never answers locally with a cut-off prompt.
+    assert (blocked.trigger, blocked.refuse) == ("context_overflow", True)
+
+
+def test_a_background_request_never_falls_back_to_the_cloud_on_a_local_error(
+    tmp_path: Path, cfg: GlobalConfig
+) -> None:
+    """Review of a44c35e..d29465d, finding 3: the router itself, not only its caller in
+    `proxy/app.py`, keeps a failed background request (title, summary) off the cloud."""
+    allowed = _ctx(tmp_path, cfg)
+    assert decide_route(cfg, allowed, _body(_user("hi"))).cloud_on_local_error is True
+    background = decide_route(cfg, allowed, _body(_user("hi")), background=True)
+    assert (background.route, background.cloud_on_local_error) == ("local", False)

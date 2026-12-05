@@ -279,6 +279,16 @@ def test_doctor_warns_when_the_hidden_agents_are_not_on_loaded(tmp_path: Path) -
     assert report.failures == []
     (warning,) = report.warnings
     assert "title, summary" in warning and "scopecraft models set" in warning
+    assert "background requests" in warning
+
+
+def test_doctor_reads_the_model_key_like_the_proxy(tmp_path: Path) -> None:
+    """Review of a44c35e..d29465d, finding 4: the proxy takes the part after the last
+    `/` (`requested_slot`), so doctor must too, or it warns about a pin that works."""
+    data = build_opencode_config(_with_second(None), PID, tmp_path, ["scopecraft"])
+    data["agents"]["title"]["model"] = "scopecraft/extra/loaded"
+    report = inspect_opencode_config(data, _url(), tmp_path)
+    assert report.failures == [] and report.warnings == []
 
 
 def test_the_loaded_entry_says_it_is_for_background_tasks(tmp_path: Path) -> None:

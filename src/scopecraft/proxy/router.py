@@ -310,7 +310,9 @@ def decide_route(
     ):
         trigger = "complex_architecture"
 
-    on_local_error = "local_error" in enabled and not block
+    # A background request (title, summary, ...) never falls back to the cloud: decided
+    # here, not only by the caller (security review of a44c35e..d29465d, finding 3).
+    on_local_error = "local_error" in enabled and not block and not background
 
     def decision(route: Route, *, refuse: bool = False, message: str = "") -> RouteDecision:
         return RouteDecision(
