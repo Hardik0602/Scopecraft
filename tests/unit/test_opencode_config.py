@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import sys
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +17,7 @@ import pytest
 from scopecraft.config.models import GlobalConfig
 from scopecraft.opencode_config import (
     PINNED_AGENTS,
+    ModelsRefresh,
     build_opencode_config,
     inspect_opencode_config,
     parse_model_list,
@@ -207,3 +211,33 @@ def test_refresh_skips_missing_or_non_json_files(
         (tmp_path / "opencode.json").write_text(content)
     result = refresh_models(_with_second(), tmp_path, PID)
     assert result.outcome == "skipped" and reason in result.detail
+
+
+def _within(seconds: float, work: Callable[[], ModelsRefresh]) -> ModelsRefresh:
+    """Run `work` in a thread; fail instead of hanging the suite if it blocks."""
+    box: list[ModelsRefresh] = []
+    worker = threading.Thread(target=lambda: box.append(work()), daemon=True)
+    worker.start()
+    worker.join(timeout=seconds)
+    assert not worker.is_alive(), "blocked"
+    return box[0]
+
+
+def test_refresh_skips_a_fifo_instead_of_hanging(tmp_path: Path) -> None:
+    """Security review of a9fbc56, finding 2: the assistant can write to the project."""
+    os.mkfifo(tmp_path / "opencode.json")
+    result = _within(5, lambda: refresh_models(_with_second(), tmp_path, PID))
+    assert result.outcome == "skipped" and "NotARegularFileError" in result.detail
+
+
+def test_refresh_skips_a_linked_file_and_leaves_it(tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    target = _write(elsewhere, _built(tmp_path))
+    text = target.read_text()
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "opencode.json").symlink_to(target)
+    result = refresh_models(_with_second(), project, PID)
+    assert result.outcome == "skipped" and "link" in result.detail
+    assert (project / "opencode.json").is_symlink() and target.read_text() == text

@@ -53,6 +53,7 @@ from scopecraft.redaction.engine import RedactionBlocked
 from scopecraft.redaction.profile import EXAMPLE_PROFILE_NAME, ProfileError, load_profile
 from scopecraft.state.mindmap.location import cloud_sync_reason
 from scopecraft.util import childenv, paths
+from scopecraft.util.fsutil import read_small_file
 from scopecraft.util.timeutil import parse_iso_utc
 from scopecraft.vault.index import (
     SearchIndexError,
@@ -842,7 +843,7 @@ def check_opencode(config: GlobalConfig, project_dir: Path) -> Check:
         warnings.append(f"no {OPENCODE_FILE_NAME} in {root}")
     else:
         try:
-            data = json.loads(config_file.read_text(encoding="utf-8"))
+            data = json.loads(read_small_file(config_file).decode("utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             warnings.append(
                 f"{config_file} is not plain JSON ({exc.__class__.__name__}), so only "

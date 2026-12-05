@@ -330,3 +330,13 @@ Each test above except `test_a_map_path_outside_still_gets_the_redaction_map_pat
 What remains is a rename in the instant between the handle check and the `renameat`, by a process that could copy the map anyway.
 
 These fixes are in `b6cfdef` and have not had a fresh-session review of their own yet (`/security-review 5b88dac..HEAD`).
+
+## 17. Security review of M10 (fresh session, 2026-12-05, `d6dba1e..a9fbc56`: `local2`, `setup`, `models`, `/sc-models`)
+
+`/security-review d6dba1e..HEAD` (296 tests of the changed areas passed there): **no blocking finding**; the routing, identification, redaction, approval, secrets and log items it covers hold. Both findings fixed (2026-12-05):
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| 1 | low | Guide §7.3 still said the proxy ignores `model` and `/v1/models` lists one model, and listed route header values without `proxy` | **Fixed (docs):** §7.3 says `local2` picks `local.secondModel` (400 when unset), any other value sends `local.model` and is never forwarded, the cloud route ignores `model`, `/v1/models` lists both, and `X-Scopecraft-Route` can be `proxy` (`/sc-models`) |
+| 2 | nit | `refresh_models` read `opencode.json` with `read_text()`: a FIFO the assistant put there hung `scopecraft models set`; a link was replaced by a copy of its target | **Fixed:** read with `read_small_file` (never blocks, regular file, 1 MB cap); a link is skipped and left alone. Doctor's `opencode` check reads it the same way (it already skipped a FIFO through `is_file()`). `tests/unit/test_opencode_config.py::test_refresh_skips_a_fifo_instead_of_hanging` (hung on `a9fbc56`), `::test_refresh_skips_a_linked_file_and_leaves_it` (replaced on `a9fbc56`) |
+| 3 | — | The assistant's shell can run `scopecraft models set --cloud <id>` | Already accepted in D23 (takes effect only after the user restarts the proxy; same provider and base URL; `allowedCloudModels` applies; `templates/AGENTS.md` tells the assistant not to) |

@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from scopecraft.config.models import GlobalConfig, split_listen
-from scopecraft.util.fsutil import write_atomic
+from scopecraft.util.fsutil import read_small_file, write_atomic
 
 OPENCODE_FILE_NAME = "opencode.json"
 PROVIDER_ID = "scopecraft"
@@ -301,8 +301,12 @@ def refresh_models(config: GlobalConfig, project_dir: Path, project_id: str) -> 
     skipped with the reason; the caller prints the entry to add by hand.
     """
     path = project_dir / OPENCODE_FILE_NAME
+    if path.is_symlink():  # rewriting would replace the link with a copy of its target
+        return ModelsRefresh(path, "skipped", "it is a link, not a file")
     try:
-        raw = path.read_text(encoding="utf-8")
+        # Never blocks and never reads more than a settings file: the assistant can write
+        # here, and a FIFO in its place would hang `models set` (security review, a9fbc56).
+        raw = read_small_file(path).decode("utf-8")
     except FileNotFoundError:
         return ModelsRefresh(path, "skipped", "no opencode.json")
     except (OSError, UnicodeDecodeError) as exc:
