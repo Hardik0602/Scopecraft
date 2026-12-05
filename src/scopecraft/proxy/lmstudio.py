@@ -10,8 +10,9 @@ model a local request needs is loaded before sending it:
   refuses for lack of memory, it unloads Scopecraft's other configured model and tries
   once more. Models the user loaded that Scopecraft does not manage are never unloaded;
   when they leave no room, the error names them;
-* a swap waits until the requests still using the other model have finished, and only
-  one check or swap runs at a time. Requests for a model that is already serving go
+* a swap waits until the user's chat answers still running on the other model have
+  finished (never for a hidden agent's request: unloading its model just ends it), and
+  only one check or swap runs at a time. Requests for a model a chat is answering on go
   straight through.
 
 Hidden agents (title, summary, compaction, sub-agents) ask for the `loaded` model id;
@@ -162,25 +163,32 @@ class ModelManager:
 
     # --- leases -----------------------------------------------------------------------
 
-    async def acquire(self, model: str) -> Lease:
+    async def acquire(self, model: str, *, follower: bool = False) -> Lease:
         """Make sure `model` is loaded, then count this request as using it.
+
+        A `follower` (a hidden agent's `loaded` request: title, summary) is not counted:
+        a swap never waits for it, and unloading its model just ends it. In the M10b
+        user check a title request on a thinking model ran for over two minutes and held
+        up the user's switch to the other model.
 
         Raises UpstreamError when LM Studio cannot be reached or cannot load it.
         """
-        self._preferred = model
+        if not follower:
+            self._preferred = model
         if not self.enabled:
             return Lease()
         async with self._cond:
             while True:
                 if not self._busy:
-                    if self._in_use.get(model, 0) > 0:  # serving now, so loaded
-                        return self._take(model)
+                    if self._in_use.get(model, 0) > 0:  # a chat is answering on it: loaded
+                        return self._take(model, follower)
                     if not any(n > 0 for m, n in self._in_use.items() if m != model):
                         self._busy = True
                         break
-                    # Another model is answering: go ahead only if ours is loaded too.
+                    # A chat is answering on another model: go ahead only if ours is
+                    # loaded too (both fit), else wait for that answer to finish.
                     if await self._loaded_enough_unlocked(model):
-                        return self._take(model)
+                        return self._take(model, follower)
                 await self._cond.wait()
         try:
             await self._ensure_loaded(model)
@@ -191,11 +199,13 @@ class ModelManager:
             raise
         async with self._cond:
             self._busy = False
-            lease = self._take(model)
+            lease = self._take(model, follower)
             self._cond.notify_all()
         return lease
 
-    def _take(self, model: str) -> Lease:
+    def _take(self, model: str, follower: bool = False) -> Lease:
+        if follower:
+            return Lease()  # never holds up a swap
         self._in_use[model] = self._in_use.get(model, 0) + 1
 
         def release() -> None:

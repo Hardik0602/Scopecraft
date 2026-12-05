@@ -66,6 +66,7 @@ class FakeLMStudio:
         self.answering: dict[str, int] = {}
         self.unloaded_while_answering: list[str] = []
         self.hold: asyncio.Event | None = None
+        self.hold_only: str | None = None  # hold only requests whose text contains this
 
     def used(self) -> float:
         return sum(SIZES_GB[key] * len(found) for key, found in self.instances.items())
@@ -131,7 +132,7 @@ class FakeLMStudio:
             return httpx.Response(400, json={"error": f"{model} is not loaded"})
         self.answering[model] = self.answering.get(model, 0) + 1
         try:
-            if self.hold is not None:
+            if self.hold is not None and (self.hold_only is None or self.hold_only in str(body)):
                 await self.hold.wait()
         finally:
             self.answering[model] -= 1
@@ -177,8 +178,10 @@ def _client(
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE)
 
 
-async def _chat(client: httpx.AsyncClient, model: str, *, stream: bool = False) -> httpx.Response:
-    body = {"model": model, "messages": [{"role": "user", "content": "Say OK."}], "stream": stream}
+async def _chat(
+    client: httpx.AsyncClient, model: str, *, stream: bool = False, text: str = "Say OK."
+) -> httpx.Response:
+    body = {"model": model, "messages": [{"role": "user", "content": text}], "stream": stream}
     return await client.post(f"/p/{PID}/v1/chat/completions", json=body)
 
 
@@ -272,6 +275,23 @@ async def test_a_swap_waits_for_the_answer_in_progress(tmp_path: Path) -> None:
     assert first.status_code == second.status_code == 200
     assert fake.unloaded_while_answering == []
     assert fake.loaded() == {SECOND: [(SECOND, CONTEXT)]}
+
+
+async def test_a_switch_never_waits_for_a_hidden_agents_request(tmp_path: Path) -> None:
+    """M10b user check: a title request on a thinking model ran for over two minutes on
+    the second model, and the user's switch to the main model waited behind it."""
+    fake = FakeLMStudio({SECOND: CONTEXT})
+    fake.hold, fake.hold_only = asyncio.Event(), "Generate a title"
+    async with _client(tmp_path, fake) as client:
+        assert (await _chat(client, "local2")).status_code == 200
+        title = asyncio.create_task(_chat(client, "loaded", text="Generate a title"))
+        while not fake.answering.get(SECOND):
+            await asyncio.sleep(0.01)
+        switched = await asyncio.wait_for(_chat(client, "local"), timeout=5)
+        assert switched.status_code == 200
+        assert fake.loaded() == {MAIN: [(MAIN, CONTEXT)]}  # the title's model was unloaded
+        fake.hold.set()
+        await title
 
 
 async def test_a_streamed_answer_holds_the_model_until_it_ends(tmp_path: Path) -> None:

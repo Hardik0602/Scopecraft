@@ -412,7 +412,8 @@ def create_app(
                 recheck=recheck,
             )
 
-        if requested_slot(decision.body) == "loaded":  # a hidden agent: follow the chat
+        follower = requested_slot(decision.body) == "loaded"  # a hidden agent
+        if follower:  # follow the chat's model
             followed = await local_models.resolve_loaded()
             model: str | None = followed
             slot = local_models.slot_of(followed)
@@ -467,7 +468,7 @@ def create_app(
 
         # Load the model (or swap it in) first; a load failure is a local failure.
         try:
-            lease = await local_models.acquire(prepared.body["model"])
+            lease = await local_models.acquire(prepared.body["model"], follower=follower)
         except UpstreamError as exc:
             if decision.cloud_on_local_error:
                 return await to_cloud(exc)
