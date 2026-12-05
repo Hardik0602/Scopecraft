@@ -235,21 +235,30 @@ def test_loaded_with_enough_context(mock_http: Callable[[Handler], None]) -> Non
     assert check.detail.endswith(f"serves {MODEL}, loaded with 16386 context")
 
 
+_UNMANAGED = GlobalConfig.model_validate({"local": {"manageLoading": False}})
+
+
 def test_loaded_with_too_little_context(mock_http: Callable[[Handler], None]) -> None:
     mock_http(_lmstudio(context=8192))
-    check = doctor.check_local_server(GlobalConfig())
+    check = doctor.check_local_server(_UNMANAGED)
     assert check.status is Status.WARN
     assert "context length of 8192, below local.maxContextTokens (16384)" in check.detail
     assert "at least 16384" in check.fix
     assert "default" in check.fix
+    # With the proxy managing loads (the default, M10b) it reloads it: not a problem.
+    managed = doctor.check_local_server(GlobalConfig())
+    assert managed.status is Status.OK and "the proxy loads it" in managed.detail
 
 
 def test_downloaded_but_not_loaded(mock_http: Callable[[Handler], None]) -> None:
     mock_http(_lmstudio(state="not-loaded", context=None))
-    check = doctor.check_local_server(GlobalConfig())
+    check = doctor.check_local_server(_UNMANAGED)
     assert check.status is Status.WARN
     assert "not loaded" in check.detail
     assert "default" in check.fix
+    managed = doctor.check_local_server(GlobalConfig())
+    assert managed.status is Status.OK
+    assert "not loaded yet; the proxy loads it with a context length of 16384" in managed.detail
 
 
 @pytest.mark.parametrize(

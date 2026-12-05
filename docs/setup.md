@@ -184,7 +184,7 @@ LM Studio's screens change a little between versions; if a label below is slight
 2. Click the **Discover** (magnifying glass) icon on the left. Search for the model for your Mac's memory and download it:
    - **24 GB or more:** Gemma 4 26B A4B QAT, `google/gemma-4-26b-a4b-qat` (about 15 GB).
    - **16 GB:** Qwen2.5 Coder 14B Instruct, MLX (about 8 GB).
-   - **Optional, a second model:** you can also download a second, smaller model (for example the Qwen one on a 24 GB Mac) and pick it per chat (step 11). Only one large model fits in memory at a time, so LM Studio switches between them when you change.
+   - **Optional, a second model:** you can also download a second, smaller model (for example the Qwen one on a 24 GB Mac) and pick it per chat (step 11). On a 24 GB Mac only one of them fits in memory at a time. You do not have to load or unload anything yourself: the Scopecraft proxy unloads one and loads the other when a chat needs it, so the first message after you switch waits a little (about 5 to 15 seconds) while the model loads.
 
    The download takes a while. Pick the **MLX** version if several are offered (LM Studio may pick it by itself).
 3. Click the **Developer** icon on the left. (If you do not see it, switch LM Studio's mode at the bottom of the window to **Developer** or **Power User**.)
@@ -376,7 +376,7 @@ Settings are saved in the project's hidden `.scopecraft` folder. To change them 
 
 1. Make sure LM Studio's server is running (step 4) and the proxy window is open (step 8).
 2. Open **OpenChamber**. Click **+** next to **Projects** and choose the project folder (`acme-widgets` in your home folder).
-3. Start a new chat. The model shown at the bottom should be your main model from step 5 followed by `(local, via scopecraft)`, for example `google/gemma-4-26b-a4b-qat (local, via scopecraft)`. If you chose a second model, the model list offers it too; pick it for a chat when you want it.
+3. Start a new chat. The model shown at the bottom should be your main model from step 5 followed by `(local, via scopecraft)`, for example `google/gemma-4-26b-a4b-qat (local, via scopecraft)`. If you chose a second model, the model list offers it too; pick it for a chat when you want it. The list then also shows `whichever local model is loaded (via scopecraft)`: OpenCode's background helpers (chat titles, summaries) use it so they never make LM Studio swap models; you do not need to pick it.
 4. Ask: *How do I call a script include from a client script with GlideAjax?*
    - The assistant searches the documentation (you see a `search_vault` step), usually opens the best note, then answers. A local answer takes from a few seconds to about two minutes.
    - A local model can still name a class or method that does not exist. Check important details against the documentation before you rely on them.
@@ -485,6 +485,7 @@ It prints `0` too. If the first check says `0` and the second does not, the help
 | Answers stop part-way through | Same: context below 16384 | Reload the model with Context Length 16384 (step 4) |
 | `doctor` or `proxy start`: `local model server: reachable, but ... is not listed (served: ...)`; or the chat says `Failed to load model ... insufficient system resources` | The main model id in your settings is not the id LM Studio's server uses for the loaded model, so LM Studio tries to load a second copy | Run `scopecraft models set` and pick the model by its number, then stop the proxy (Ctrl + C) and start it again |
 | `doctor`: `second local model` not served; or a chat on the second model fails to load it | That model is not downloaded or loaded in LM Studio, or its id changed | Load it in LM Studio (step 4), or change or drop it with `scopecraft models set` |
+| A chat says `LM Studio could not load ...: ... insufficient system resources` | The model does not fit in memory next to what is already loaded. Scopecraft unloads only its own other model; models you loaded yourself in LM Studio stay (the message names them) | Unload those models in LM Studio (Developer view, eject), or close other large apps, then send the message again |
 | A chat says `this chat uses the second local model (local2), but local.secondModel is not set` | The chat picked the second model, but none is set (or it was removed) | Pick the main model in the chat, or set a second one with `scopecraft models set` and restart the proxy |
 | `scopecraft setup`: the config `already exists` | Setup only creates the settings | Use `scopecraft models set` to change the models, or edit the file |
 | `proxy start`: the port is already in use | A proxy is already running in another window | Use that window, or stop it there with Ctrl + C first |

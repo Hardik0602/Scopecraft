@@ -161,7 +161,7 @@ def test_models_set_with_flags_updates_config_and_projects(
     assert (path.parent / "config.yaml.bak").is_file()
     assert f"{root / 'opencode.json'}: updated" in result.output
     models = json.loads((root / "opencode.json").read_text())["providers"]["scopecraft"]["models"]
-    assert list(models) == ["local", "local2"]
+    assert list(models) == ["local", "local2", "loaded"]
     assert "restart the proxy" in result.output
 
     result = runner.invoke(app, ["models", "set", "--no-second", "--cloud", "openai/gpt-oss-20b"])
@@ -183,7 +183,7 @@ def test_models_set_asks_with_current_values_as_defaults(
     config = load_global(path)
     assert (config.local.model, config.local.second_model) == (MAIN, LIGHT)
     result = runner.invoke(app, ["models", "set"], input="\n\n\n")
-    assert "No change." in result.output
+    assert "No change to the models." in result.output
 
 
 def test_models_set_prints_the_entry_for_a_file_it_cannot_update(

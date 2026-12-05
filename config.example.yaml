@@ -30,6 +30,8 @@ local:
   secondModel: null                       # optional second local model id, picked per chat in OpenCode (shown as a second scopecraft model); e.g. Qwen2.5 Coder 14B, ~8 GB (D23)
   maxContextTokens: 16384                 # OpenCode's trimmed base prompt is ~3K tokens (M0, A13/D3); load the model in LM Studio with at least this context
   requestTimeoutSeconds: 300              # how long the proxy waits for LM Studio on one request (1 to 3600)
+  manageLoading: true                     # the proxy loads the model a chat needs (at maxContextTokens) and unloads Scopecraft's other model when LM Studio has no room (M10b); false: LM Studio loads models itself, at its default context
+  loadTimeoutSeconds: 300                 # how long one model load may take (1 to 3600)
   requestDefaults: {}                     # fields added to every local request that does not set them, e.g. {reasoning_effort: none} for models that think by default
   stripLeadingBlocks:                     # removed from the very start of a local answer (Gemma 4 streams this thinking block after tool results; M4)
     - start: "<|channel>"

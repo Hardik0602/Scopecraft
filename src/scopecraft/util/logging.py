@@ -48,6 +48,8 @@ VOCABULARY: Mapping[str, frozenset[str]] = {
             "rejected",
             "stream_error",
             "cloud_call",
+            # the proxy loaded (and maybe swapped) a local model in LM Studio (M10b)
+            "model_load",
         }
     ),
     # which routing rule chose the cloud (or would have; guide 7.4)
@@ -118,6 +120,9 @@ VOCABULARY: Mapping[str, frozenset[str]] = {
             "upstream_body",
             "stream_broken",
             "internal",
+            # LM Studio refused to load a model; its native API is missing (M10b)
+            "model_load_failed",
+            "load_api_missing",
             "cloud_no_key",
             "cloud_no_model",
             "cloud_key_rejected",
@@ -158,9 +163,12 @@ _INT_FIELDS = frozenset(
         "attempts",
         "model_index",
         "est_tokens",
+        # model_load: instances unloaded to make room or to reload with a larger context
+        "unloaded",
     }
 )
-_BOOL_FIELDS = frozenset({"stream", "tools", "clamped", "joined"})
+# followed: the request asked for `loaded` and used the model the chat is on (M10b)
+_BOOL_FIELDS = frozenset({"stream", "tools", "clamped", "joined", "followed"})
 _ID_FIELDS = frozenset({"project"})
 
 #: Every field name the logger accepts, in the order they are written.
@@ -203,6 +211,8 @@ FIELD_ORDER: tuple[str, ...] = (
     "model_index",
     "port",
     "local_model",
+    "followed",
+    "unloaded",
 )
 FIELDS = frozenset(FIELD_ORDER)
 

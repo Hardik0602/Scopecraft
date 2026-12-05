@@ -602,7 +602,10 @@ def models_set(
         ask=not any_flag,
     )
     if choice == current:
-        typer.echo("No change.")
+        typer.echo("No change to the models.")
+        # Still bring the projects' opencode.json up to date (e.g. the `loaded` entry
+        # and its pinned agents after an upgrade, M10b); unchanged files are left alone.
+        _report_refresh(config)
         return
     try:
         new_config = save_models(choice)
@@ -1056,6 +1059,16 @@ def proxy_start(
     typer.echo(f"  local model: {config.local.model} at {config.local.endpoint}")
     if config.local.second_model is not None:
         typer.echo(f"  second local model: {config.local.second_model} (local2 in OpenCode)")
+    if config.local.manage_loading:
+        typer.echo(
+            f"  model loading: the proxy loads the model a chat needs "
+            f"({config.local.max_context_tokens} context) and swaps models when LM Studio "
+            "has no room; the first message after a switch waits for the load"
+        )
+    else:
+        typer.echo(
+            "  model loading: off (local.manageLoading: false); LM Studio loads models itself"
+        )
     typer.echo(f"  cloud: {_cloud_summary(config, loaded)}")
     if config.proxy.local_token:
         typer.echo(f"  callers must send the {TOKEN_HEADER} header (proxy.localToken)")

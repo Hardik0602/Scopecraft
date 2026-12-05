@@ -242,6 +242,12 @@ class LocalConfig(ConfigModel):
     max_context_tokens: int = Field(default=16384, ge=1024)
     # How long the proxy waits for LM Studio on one request (connect, and each read).
     request_timeout_seconds: int = Field(default=300, ge=1, le=3600)
+    # The proxy loads the model a request needs in LM Studio (at maxContextTokens) and,
+    # when there is no room, unloads Scopecraft's other model first (M10b). Off: LM Studio
+    # loads models by itself on first use, at its default context, and never swaps.
+    manage_loading: bool = True
+    # How long one model load may take before the request fails.
+    load_timeout_seconds: int = Field(default=300, ge=1, le=3600)
     # Request fields the proxy adds to every local request that does not set them itself,
     # e.g. {"reasoning_effort": "none"} for hybrid models that think by default.
     request_defaults: dict[str, Any] = Field(default_factory=dict)

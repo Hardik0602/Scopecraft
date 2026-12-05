@@ -29,7 +29,7 @@ import httpx
 
 from scopecraft import __version__
 from scopecraft.config.models import LocalConfig
-from scopecraft.opencode_config import SECOND_MODEL_KEY
+from scopecraft.opencode_config import LOADED_MODEL_KEY, SECOND_MODEL_KEY
 
 #: The output-token cap never goes below this, even when the prompt estimate
 #: says the context is nearly full: the estimate is rough, and a request with
@@ -43,6 +43,8 @@ CHARS_PER_TOKEN = 4
 OUTPUT_LIMIT_FIELDS = ("max_completion_tokens", "max_tokens")
 
 LocalSlot = Literal["main", "second"]
+#: What the agent asked for: one of the two models, or `loaded` (the hidden agents, M10b).
+Requested = Literal["main", "second", "loaded"]
 
 #: Longest piece of an upstream error message passed back to the agent.
 _ERROR_EXCERPT_CHARS = 300
@@ -53,6 +55,7 @@ ErrorKind = Literal[
     "upstream_status",
     "upstream_body",
     "stream_broken",
+    "model_load_failed",
     # cloud only (proxy/cloud_client.py)
     "cloud_no_key",
     "cloud_no_model",
@@ -113,19 +116,24 @@ def _is_count(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def requested_slot(body: dict[str, Any]) -> LocalSlot:
+def requested_slot(body: dict[str, Any]) -> Requested:
     """Which local model the agent asked for: "second" for `local2` (also written
-    `<provider>/local2`), "main" for anything else, including no `model` at all."""
+    `<provider>/local2`), "loaded" for `loaded` (the hidden agents, M10b), "main" for
+    anything else, including no `model` at all."""
     model = body.get("model")
-    if isinstance(model, str) and model.rsplit("/", 1)[-1] == SECOND_MODEL_KEY:
+    key = model.rsplit("/", 1)[-1] if isinstance(model, str) else None
+    if key == SECOND_MODEL_KEY:
         return "second"
+    if key == LOADED_MODEL_KEY:
+        return "loaded"
     return "main"
 
 
 def pick_local_model(body: dict[str, Any], local: LocalConfig) -> tuple[LocalSlot, str | None]:
-    """(slot, model id) for a local request; the id is None when the agent asked for
-    the second model and `local.secondModel` is not set (the caller refuses it)."""
-    slot = requested_slot(body)
+    """(slot, model id) for a request for the main or second model; the id is None when
+    the agent asked for the second model and `local.secondModel` is not set (the caller
+    refuses it). A `loaded` request is resolved by `ModelManager.resolve_loaded`."""
+    slot: LocalSlot = "second" if requested_slot(body) == "second" else "main"
     return slot, local.second_model if slot == "second" else local.model
 
 
@@ -181,6 +189,24 @@ def error_excerpt(response: httpx.Response) -> str:
     return text
 
 
+def new_local_http_client(
+    local: LocalConfig,
+    *,
+    timeout: httpx.Timeout,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> httpx.AsyncClient:
+    """An HTTP client for LM Studio on this machine (`local.endpoint`'s host; loopback
+    unless `local.allowNonLoopback`). HTTP clients are built only here and in the cloud
+    client (tests/unit/test_cloud_egress.py); `proxy/lmstudio.py` uses this one."""
+    return httpx.AsyncClient(
+        timeout=timeout,
+        headers={"User-Agent": f"scopecraft/{__version__}"},
+        transport=transport,
+        # LM Studio is local; never pick up a system proxy for it.
+        trust_env=False,
+    )
+
+
 class LocalClient:
     """Async client for `local.endpoint`. One instance is shared by all requests."""
 
@@ -189,12 +215,8 @@ class LocalClient:
     ) -> None:
         self.local = local
         self._url = local.endpoint.rstrip("/") + "/chat/completions"
-        self._client = httpx.AsyncClient(
-            timeout=httpx.Timeout(float(local.request_timeout_seconds)),
-            headers={"User-Agent": f"scopecraft/{__version__}"},
-            transport=transport,
-            # LM Studio is local; never pick up a system proxy for it.
-            trust_env=False,
+        self._client = new_local_http_client(
+            local, timeout=httpx.Timeout(float(local.request_timeout_seconds)), transport=transport
         )
 
     async def aclose(self) -> None:

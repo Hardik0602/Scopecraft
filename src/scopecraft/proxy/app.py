@@ -39,6 +39,7 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.telemetry import TelemetryConfig
+from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -55,6 +56,7 @@ from scopecraft.proxy.cloud_route import (
     with_prefix,
 )
 from scopecraft.proxy.filters import StreamFilter, strip_reply
+from scopecraft.proxy.lmstudio import Lease, ModelManager
 from scopecraft.proxy.models_info import models_info_text, proxy_reply
 from scopecraft.proxy.router import (
     RequestContext,
@@ -69,6 +71,7 @@ from scopecraft.proxy.upstream import (
     PreparedRequest,
     UpstreamError,
     pick_local_model,
+    requested_slot,
 )
 from scopecraft.proxy.upstream import prepare_local_request as prepare
 from scopecraft.util.logging import FieldValue, log_event
@@ -162,15 +165,22 @@ def create_app(
     registry: Path | None = None,
     cloud: CloudRuntime | None = None,
     front_ends: Callable[[CloudRuntime], None] | None = None,
+    local_models: ModelManager | None = None,
 ) -> FastAPI:
     """Build the proxy app.
 
-    `transport`, `registry` and `cloud` are for tests; by default the cloud
-    runtime is built from the config (the key from `cloud.apiKeyEnv`).
+    `transport`, `registry`, `cloud` and `local_models` are for tests; by default the
+    cloud runtime is built from the config (the key from `cloud.apiKeyEnv`). A test
+    that passes a `transport` (a fake LM Studio for chat requests) gets model loading
+    turned off unless it passes its own `local_models` manager.
     `front_ends` is called once at start-up, on the event loop, to register the
     approval front end (`proxy start` passes the terminal or web one).
     """
     local_client = LocalClient(config.local, transport=transport)
+    if local_models is None:  # loads and swaps local models (M10b)
+        local_models = ModelManager(
+            config.local, transport=transport, enabled=False if transport is not None else None
+        )
     runtime = cloud if cloud is not None else CloudRuntime.build(config)
     try:  # projects registered later are marked in their approvals (M9 review, finding 2)
         registered = load_registry(registry)
@@ -201,6 +211,7 @@ def create_app(
         yield
         await runtime.aclose()
         await local_client.aclose()
+        await local_models.aclose()
 
     app = FastAPI(
         title="scopecraft proxy",
@@ -212,6 +223,7 @@ def create_app(
         telemetry=NO_TELEMETRY,
     )
     app.state.cloud = runtime
+    app.state.local_models = local_models
     app.add_middleware(ContainErrors)
 
     def guard(request: Request, endpoint: str, *, need_token: bool = True) -> Response | None:
@@ -400,7 +412,13 @@ def create_app(
                 recheck=recheck,
             )
 
-        slot, model = pick_local_model(decision.body, config.local)
+        if requested_slot(decision.body) == "loaded":  # a hidden agent: follow the chat
+            followed = await local_models.resolve_loaded()
+            model: str | None = followed
+            slot = local_models.slot_of(followed)
+            meta["followed"] = True
+        else:
+            slot, model = pick_local_model(decision.body, config.local)
         meta["local_model"] = slot
         if model is None:
             log_event("request", **meta, status=400, latency_ms=_ms_since(start))
@@ -447,16 +465,26 @@ def create_app(
                 recheck=recheck,
             )
 
-        if prepared.stream:
-            return await _stream(
-                prepared, headers, meta, start, decision.cloud_on_local_error, to_cloud
-            )
+        # Load the model (or swap it in) first; a load failure is a local failure.
         try:
-            payload = await local_client.complete(prepared)
+            lease = await local_models.acquire(prepared.body["model"])
         except UpstreamError as exc:
             if decision.cloud_on_local_error:
                 return await to_cloud(exc)
             return _upstream_failure(exc, headers, meta, start)
+        if prepared.stream:
+            return await _stream(
+                prepared, headers, meta, start, decision.cloud_on_local_error, to_cloud, lease
+            )
+        try:
+            payload = await local_client.complete(prepared)
+        except UpstreamError as exc:
+            lease.release()
+            if decision.cloud_on_local_error:
+                return await to_cloud(exc)
+            return _upstream_failure(exc, headers, meta, start)
+        finally:
+            lease.release()  # the answer is complete (or failed); a swap may go ahead
         if decision.cloud_on_local_error and not has_answer(payload):
             return await to_cloud(None)
         log_event("request", **meta, status=200, latency_ms=_ms_since(start), **_usage(payload))
@@ -469,10 +497,29 @@ def create_app(
         start: float,
         fallback: bool,
         to_cloud: Callable[[UpstreamError | None], Awaitable[Response]],
+        lease: Lease,
+    ) -> Response:
+        """Relay a streamed local answer. `lease` is released when the stream ends,
+        however it ends (also when the agent goes away before it starts)."""
+        try:
+            return await _stream_held(prepared, headers, meta, start, fallback, to_cloud, lease)
+        except BaseException:
+            lease.release()
+            raise
+
+    async def _stream_held(
+        prepared: PreparedRequest,
+        headers: dict[str, str],
+        meta: dict[str, FieldValue],
+        start: float,
+        fallback: bool,
+        to_cloud: Callable[[UpstreamError | None], Awaitable[Response]],
+        lease: Lease,
     ) -> Response:
         try:
             upstream = await local_client.open_stream(prepared)
         except UpstreamError as exc:
+            lease.release()
             if fallback:
                 return await to_cloud(exc)
             return _upstream_failure(exc, headers, meta, start)
@@ -491,9 +538,11 @@ def create_app(
                         break
             except UpstreamError as exc:
                 await upstream.aclose()
+                lease.release()
                 return await to_cloud(exc)
             if not answered:
                 await upstream.aclose()
+                lease.release()
                 return await to_cloud(None)
 
         async def relay() -> AsyncIterator[str]:
@@ -523,6 +572,7 @@ def create_app(
                 yield f"data: {json.dumps(event)}\n\n"
             finally:
                 await upstream.aclose()
+                lease.release()
                 log_event(
                     "request" if error is None else "stream_error",
                     **meta,
@@ -533,7 +583,14 @@ def create_app(
                 )
 
         stream_headers = {**headers, "Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
-        return StreamingResponse(relay(), media_type="text/event-stream", headers=stream_headers)
+        # The background task also runs when the agent disconnects before the stream
+        # starts (then `relay`'s finally never runs); release() is idempotent.
+        return StreamingResponse(
+            relay(),
+            media_type="text/event-stream",
+            headers=stream_headers,
+            background=BackgroundTask(lease.release),
+        )
 
     def _upstream_failure(
         exc: UpstreamError, headers: dict[str, str], meta: dict[str, FieldValue], start: float

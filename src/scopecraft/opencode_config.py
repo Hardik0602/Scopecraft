@@ -32,6 +32,10 @@ PROVIDER_ID = "scopecraft"
 MODEL_KEY = "local"
 #: The second local model's key; the proxy maps it to `local.secondModel` (D23).
 SECOND_MODEL_KEY = "local2"
+#: Offered with a second model: "whichever Scopecraft model is loaded now". The hidden
+#: agents are pinned to it, so a title or summary never makes LM Studio swap models
+#: (M10b; the proxy resolves it, proxy/lmstudio.py).
+LOADED_MODEL_KEY = "loaded"
 MCP_SERVER_NAME = "scopecraft"
 #: Answer size OpenCode asks for per request (it budgets the rest of the context itself).
 OUTPUT_LIMIT_TOKENS = 4096
@@ -83,7 +87,23 @@ def provider_models(config: GlobalConfig) -> dict[str, Any]:
             "name": f"{config.local.second_model} (local, via scopecraft)",
             "limit": dict(limit),
         }
+        models[LOADED_MODEL_KEY] = {
+            "name": "whichever local model is loaded (via scopecraft)",
+            "limit": dict(limit),
+        }
     return models
+
+
+def hidden_agent_model_key(config: GlobalConfig) -> str:
+    """The model the hidden agents and sub-agents are pinned to: `loaded` when there are
+    two local models (they then follow the chat's model), else `local`."""
+    return LOADED_MODEL_KEY if config.local.second_model is not None else MODEL_KEY
+
+
+def pinned_agents(config: GlobalConfig) -> dict[str, Any]:
+    """The `agents` entry: every hidden agent and sub-agent on the scopecraft provider."""
+    model = {"providerID": PROVIDER_ID, "model": hidden_agent_model_key(config)}
+    return {name: {"model": dict(model)} for name in PINNED_AGENTS}
 
 
 def _rule(action: str, effect: str) -> dict[str, str]:
@@ -95,7 +115,6 @@ def build_opencode_config(
 ) -> dict[str, Any]:
     """The whole `opencode.json` for a project. `mcp_command` starts scopecraft
     (e.g. its absolute path); `mcp serve --project-dir <dir>` is appended."""
-    model = {"providerID": PROVIDER_ID, "model": MODEL_KEY}
     return {
         "$schema": "https://opencode.ai/config.json",
         "providers": {
@@ -107,7 +126,7 @@ def build_opencode_config(
             }
         },
         "model": f"{PROVIDER_ID}/{MODEL_KEY}",
-        "agents": {name: {"model": dict(model)} for name in PINNED_AGENTS},
+        "agents": pinned_agents(config),
         "policies": [
             {"action": "provider.use", "resource": "*", "effect": "deny"},
             {"action": "provider.use", "resource": PROVIDER_ID, "effect": "allow"},
@@ -295,10 +314,12 @@ class ModelsRefresh:
 def refresh_models(config: GlobalConfig, project_dir: Path, project_id: str) -> ModelsRefresh:
     """Put the current model list (`provider_models`) into the project's opencode.json.
 
-    Only the scopecraft provider's `models` entry changes, and only in a file that
-    parses as JSON and passes `inspect_opencode_config` without a failure (so a file
-    the user changed in ways that matter is never rewritten). Anything else is
-    skipped with the reason; the caller prints the entry to add by hand.
+    Only the scopecraft provider's `models` entry changes, plus the model of each pinned
+    agent that uses the provider's `local` or `loaded` model (it becomes
+    `hidden_agent_model_key`, M10b), and only in a file that parses as JSON and passes
+    `inspect_opencode_config` without a failure (so a file the user changed in ways that
+    matter is never rewritten). Anything else is skipped with the reason; the caller
+    prints the entry to add by hand.
     """
     path = project_dir / OPENCODE_FILE_NAME
     if path.is_symlink():  # rewriting would replace the link with a copy of its target
@@ -320,9 +341,23 @@ def refresh_models(config: GlobalConfig, project_dir: Path, project_id: str) -> 
         return ModelsRefresh(path, "skipped", "; ".join(report.failures) or "no provider")
     provider = data["providers"][report.provider_id]
     wanted = provider_models(config)
-    if provider.get("models") == wanted:
-        return ModelsRefresh(path, "unchanged")
+    changed = provider.get("models") != wanted
     provider["models"] = wanted
+    hidden = hidden_agent_model_key(config)
+    ours = (MODEL_KEY, LOADED_MODEL_KEY)
+    for name in PINNED_AGENTS:
+        entry = data["agents"][name]  # pinned to the provider: inspect_opencode_config passed
+        model = entry["model"]
+        if isinstance(model, dict):
+            if model.get("model") in ours and model.get("model") != hidden:
+                model["model"] = hidden
+                changed = True
+        elif model in {f"{report.provider_id}/{key}" for key in ours}:
+            wanted_id = f"{report.provider_id}/{hidden}"
+            changed = changed or model != wanted_id
+            entry["model"] = wanted_id
+    if not changed:
+        return ModelsRefresh(path, "unchanged")
     mode = path.stat().st_mode & 0o777
     write_atomic(path, render_opencode_config(data).encode("utf-8"))
     path.chmod(mode)

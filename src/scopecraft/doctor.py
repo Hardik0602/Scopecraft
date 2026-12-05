@@ -305,6 +305,12 @@ def _check_loaded_context(
     state = entry.get("state")
     if state is None:
         return ok_unchecked
+    managed = (
+        f"; the proxy loads it with a context length of {needed} when a request needs it "
+        "(local.manageLoading)"
+    )
+    if state != "loaded" and config.local.manage_loading:
+        return Check(name, Status.OK, f"{served_url} serves {model}; not loaded yet{managed}")
     if state != "loaded":
         return Check(
             name,
@@ -316,6 +322,13 @@ def _check_loaded_context(
     loaded = entry.get("loaded_context_length")
     if not isinstance(loaded, int) or isinstance(loaded, bool):
         return ok_unchecked
+    if loaded < needed and config.local.manage_loading:
+        return Check(
+            name,
+            Status.OK,
+            f"{served_url} serves {model}, loaded with {loaded} context{managed} (it reloads "
+            "it once)",
+        )
     if loaded < needed:
         return Check(
             name,

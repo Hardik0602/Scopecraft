@@ -1,0 +1,390 @@
+"""The proxy loads and swaps local models in a fake LM Studio (M10b).
+
+The fake behaves like LM Studio did in the M10b spike on a 24 GB Mac: a load that does
+not fit is refused with `model_load_failed`, and loading a model that is already loaded
+makes a second instance (`<key>:2`).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import logging
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from scopecraft.config import registry as reg
+from scopecraft.config.models import GlobalConfig
+from scopecraft.proxy import lmstudio
+from scopecraft.proxy.app import create_app
+from scopecraft.proxy.lmstudio import Lease, ModelManager, native_api_base, parse_instances
+from scopecraft.util import logging as sclog
+
+pytestmark = pytest.mark.anyio
+
+PID = "acme-widget-1a2b"
+BASE = "http://127.0.0.1:8787"
+MAIN = "acme/main-26b"
+SECOND = "acme/coder-14b"
+FOREIGN = "acme/other-8b"
+BIG_FOREIGN = "acme/other-20b"
+SIZES_GB = {MAIN: 15.6, SECOND: 8.3, FOREIGN: 5.0, BIG_FOREIGN: 12.0}
+CAPACITY_GB = 20.0  # one of MAIN and SECOND fits, never both
+CONTEXT = 16384
+REPLY = {
+    "id": "c1",
+    "object": "chat.completion",
+    "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}}],
+    "usage": {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11},
+}
+TEXT_SSE = (
+    'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"OK"}}]}\n\n'
+    "data: [DONE]\n\n"
+)
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+class FakeLMStudio:
+    """LM Studio's native model API plus its chat endpoint, with limited memory."""
+
+    def __init__(self, loaded: dict[str, int] | None = None, *, native_api: bool = True) -> None:
+        self.instances: dict[str, list[tuple[str, int]]] = {
+            key: [(key, context)] for key, context in (loaded or {}).items()
+        }
+        self.native_api = native_api
+        self.calls: list[tuple[str, str]] = []
+        self.chats: list[str] = []
+        self.answering: dict[str, int] = {}
+        self.unloaded_while_answering: list[str] = []
+        self.hold: asyncio.Event | None = None
+
+    def used(self) -> float:
+        return sum(SIZES_GB[key] * len(found) for key, found in self.instances.items())
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        body: dict[str, Any] = json.loads(request.content) if request.content else {}
+        if path.startswith("/api/v1/") and not self.native_api:
+            return httpx.Response(404, json={"error": "Unexpected endpoint or method."})
+        if path == "/api/v1/models":
+            self.calls.append(("list", ""))
+            return httpx.Response(200, json={"models": self._listing()})
+        if path == "/api/v1/models/load":
+            return self._load(body["model"], body.get("context_length", 4096))
+        if path == "/api/v1/models/unload":
+            return self._unload(body["instance_id"])
+        if path == "/v1/chat/completions":
+            return await self._chat(body)
+        return httpx.Response(404)
+
+    def _listing(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "type": "llm",
+                "key": key,
+                "size_bytes": int(size * 1e9),
+                "loaded_instances": [
+                    {"id": iid, "config": {"context_length": ctx}}
+                    for iid, ctx in self.instances.get(key, [])
+                ],
+            }
+            for key, size in SIZES_GB.items()
+        ]
+
+    def _load(self, model: str, context: int) -> httpx.Response:
+        self.calls.append(("load", model))
+        if model not in SIZES_GB:
+            return httpx.Response(404, json={"error": {"type": "model_not_found"}})
+        if self.used() + SIZES_GB[model] > CAPACITY_GB:
+            message = "Model loading was stopped due to insufficient system resources."
+            return httpx.Response(
+                500, json={"error": {"type": "model_load_failed", "message": message}}
+            )
+        found = self.instances.setdefault(model, [])
+        iid = model if not found else f"{model}:{len(found) + 1}"
+        found.append((iid, context))
+        return httpx.Response(200, json={"type": "llm", "instance_id": iid, "status": "loaded"})
+
+    def _unload(self, iid: str) -> httpx.Response:
+        self.calls.append(("unload", iid))
+        for key, found in self.instances.items():
+            if any(i == iid for i, _ in found):
+                if self.answering.get(key):
+                    self.unloaded_while_answering.append(iid)
+                self.instances[key] = [(i, c) for i, c in found if i != iid]
+                return httpx.Response(200, json={"instance_id": iid})
+        return httpx.Response(404, json={"error": {"type": "model_not_found"}})
+
+    async def _chat(self, body: dict[str, Any]) -> httpx.Response:
+        model = body["model"]
+        self.chats.append(model)
+        if not self.instances.get(model):
+            return httpx.Response(400, json={"error": f"{model} is not loaded"})
+        self.answering[model] = self.answering.get(model, 0) + 1
+        try:
+            if self.hold is not None:
+                await self.hold.wait()
+        finally:
+            self.answering[model] -= 1
+        if body.get("stream"):
+            return httpx.Response(
+                200, content=TEXT_SSE.encode(), headers={"content-type": "text/event-stream"}
+            )
+        return httpx.Response(200, json=REPLY)
+
+    def loaded(self) -> dict[str, list[tuple[str, int]]]:
+        return {key: found for key, found in self.instances.items() if found}
+
+
+@pytest.fixture
+def log_stream() -> Iterator[io.StringIO]:
+    stream = io.StringIO()
+    sclog.configure(stream)
+    yield stream
+    logger = logging.getLogger(sclog.LOGGER_NAME)
+    for handler in list(logger.handlers):
+        logger.removeHandler(handler)
+
+
+def _client(
+    tmp_path: Path, fake: FakeLMStudio, local: dict[str, Any] | None = None
+) -> httpx.AsyncClient:
+    root = tmp_path / "acme"
+    (root / ".scopecraft").mkdir(parents=True, exist_ok=True)
+    project = {"projectId": PID, "projectName": "Acme Widgets", "allowCloud": False}
+    (root / ".scopecraft" / "project.json").write_text(json.dumps(project))
+    registry = tmp_path / "projects.json"
+    reg.register(PID, root, registry=registry)
+    config = GlobalConfig.model_validate(
+        {"local": {"model": MAIN, "secondModel": SECOND, **(local or {})}}
+    )
+    transport = httpx.MockTransport(fake)
+    app = create_app(
+        config,
+        transport=transport,
+        registry=registry,
+        local_models=ModelManager(config.local, transport=transport),
+    )
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE)
+
+
+async def _chat(client: httpx.AsyncClient, model: str, *, stream: bool = False) -> httpx.Response:
+    body = {"model": model, "messages": [{"role": "user", "content": "Say OK."}], "stream": stream}
+    return await client.post(f"/p/{PID}/v1/chat/completions", json=body)
+
+
+def _lines(stream: io.StringIO, event: str) -> list[str]:
+    return [line for line in stream.getvalue().splitlines() if f"event={event} " in line]
+
+
+# --- loading ------------------------------------------------------------------------------
+
+
+async def test_the_first_request_loads_the_model_at_the_configured_context(
+    tmp_path: Path, log_stream: io.StringIO
+) -> None:
+    fake = FakeLMStudio()
+    async with _client(tmp_path, fake) as client:
+        response = await _chat(client, "scopecraft/local")
+    assert response.status_code == 200
+    assert fake.loaded() == {MAIN: [(MAIN, CONTEXT)]}
+    assert fake.chats == [MAIN]
+    (line,) = _lines(log_stream, "model_load")
+    assert "local_model=main" in line and "unloaded=0" in line
+
+
+async def test_a_loaded_model_is_used_as_it_is(tmp_path: Path) -> None:
+    fake = FakeLMStudio({MAIN: CONTEXT})
+    async with _client(tmp_path, fake) as client:
+        assert (await _chat(client, "local")).status_code == 200
+        assert (await _chat(client, "local", stream=True)).status_code == 200
+    assert [call for call in fake.calls if call[0] != "list"] == []  # no load, no unload
+    assert fake.loaded() == {MAIN: [(MAIN, CONTEXT)]}
+
+
+async def test_a_model_loaded_with_too_small_a_context_is_loaded_again(tmp_path: Path) -> None:
+    fake = FakeLMStudio({MAIN: 4096})
+    async with _client(tmp_path, fake) as client:
+        assert (await _chat(client, "local")).status_code == 200
+    assert ("unload", MAIN) in fake.calls
+    assert fake.loaded() == {MAIN: [(MAIN, CONTEXT)]}
+
+
+async def test_two_requests_at_once_load_the_model_once(tmp_path: Path) -> None:
+    """Loading an already-loaded model would make a second instance (spike)."""
+    fake = FakeLMStudio()
+    async with _client(tmp_path, fake) as client:
+        first, second = await asyncio.gather(_chat(client, "local"), _chat(client, "local"))
+    assert first.status_code == second.status_code == 200
+    assert fake.calls.count(("load", MAIN)) == 1
+    assert fake.loaded() == {MAIN: [(MAIN, CONTEXT)]}
+
+
+# --- swapping -----------------------------------------------------------------------------
+
+
+async def test_switching_models_unloads_the_other_one(
+    tmp_path: Path, log_stream: io.StringIO
+) -> None:
+    fake = FakeLMStudio({MAIN: CONTEXT})
+    async with _client(tmp_path, fake) as client:
+        response = await _chat(client, "scopecraft/local2")
+        back = await _chat(client, "scopecraft/local")
+    assert response.status_code == back.status_code == 200
+    assert fake.chats == [SECOND, MAIN]
+    assert fake.loaded() == {MAIN: [(MAIN, CONTEXT)]}
+    assert ("unload", MAIN) in fake.calls and ("unload", SECOND) in fake.calls
+    lines = _lines(log_stream, "model_load")
+    assert "local_model=second" in lines[0] and "unloaded=1" in lines[0]
+    assert "local_model=main" in lines[1] and "unloaded=1" in lines[1]
+
+
+async def test_both_stay_loaded_when_they_fit(tmp_path: Path) -> None:
+    """On a big Mac nothing is unloaded: the load is tried first."""
+    fake = FakeLMStudio({SECOND: CONTEXT})
+    async with _client(tmp_path, fake, {"model": FOREIGN}) as client:  # 5 + 8.3 GB fit
+        assert (await _chat(client, "local")).status_code == 200
+    assert fake.loaded() == {SECOND: [(SECOND, CONTEXT)], FOREIGN: [(FOREIGN, CONTEXT)]}
+    assert not any(call[0] == "unload" for call in fake.calls)
+
+
+async def test_a_swap_waits_for_the_answer_in_progress(tmp_path: Path) -> None:
+    fake = FakeLMStudio({MAIN: CONTEXT})
+    fake.hold = asyncio.Event()
+    async with _client(tmp_path, fake) as client:
+        main_chat = asyncio.create_task(_chat(client, "local"))
+        while not fake.answering.get(MAIN):
+            await asyncio.sleep(0.01)
+        second_chat = asyncio.create_task(_chat(client, "local2"))
+        await asyncio.sleep(0.2)
+        assert not any(call[0] == "unload" for call in fake.calls)  # still waiting
+        fake.hold.set()
+        first, second = await asyncio.gather(main_chat, second_chat)
+    assert first.status_code == second.status_code == 200
+    assert fake.unloaded_while_answering == []
+    assert fake.loaded() == {SECOND: [(SECOND, CONTEXT)]}
+
+
+async def test_a_streamed_answer_holds_the_model_until_it_ends(tmp_path: Path) -> None:
+    fake = FakeLMStudio({MAIN: CONTEXT})
+    async with _client(tmp_path, fake) as client:
+        streamed = await _chat(client, "local", stream=True)
+        assert "OK" in streamed.text
+        swapped = await _chat(client, "local2")  # the stream's lease was released
+    assert swapped.status_code == 200
+    assert fake.loaded() == {SECOND: [(SECOND, CONTEXT)]}
+
+
+async def test_models_loaded_outside_scopecraft_are_never_unloaded(tmp_path: Path) -> None:
+    # The user loaded BIG_FOREIGN themselves; with it, SECOND does not fit even after
+    # Scopecraft's own MAIN is unloaded (12 + 8.3 > 20 GB).
+    fake = FakeLMStudio({MAIN: CONTEXT, BIG_FOREIGN: CONTEXT})
+    async with _client(tmp_path, fake) as client:
+        response = await _chat(client, "local2")
+    assert response.status_code == 503
+    error = response.json()["error"]
+    assert error["code"] == "model_load_failed"
+    assert BIG_FOREIGN in error["message"] and "unload them in LM Studio" in error["message"]
+    assert BIG_FOREIGN in fake.loaded() and f"{MAIN} was unloaded" in error["message"]
+    assert ("unload", BIG_FOREIGN) not in fake.calls
+    assert fake.chats == []
+
+
+# --- the hidden agents follow ----------------------------------------------------------------
+
+
+async def test_the_hidden_agents_follow_the_chats_model(
+    tmp_path: Path, log_stream: io.StringIO
+) -> None:
+    fake = FakeLMStudio({MAIN: CONTEXT})
+    async with _client(tmp_path, fake) as client:
+        assert (await _chat(client, "scopecraft/local2")).status_code == 200
+        loads = len([c for c in fake.calls if c[0] == "load"])
+        title = await _chat(client, "scopecraft/loaded")
+    assert title.status_code == 200
+    assert fake.chats == [SECOND, SECOND]  # the title went to the loaded model
+    assert len([c for c in fake.calls if c[0] == "load"]) == loads  # no swap for it
+    request_lines = _lines(log_stream, "request")
+    assert "local_model=second" in request_lines[-1] and "followed=true" in request_lines[-1]
+
+
+async def test_a_cold_hidden_agent_uses_whichever_model_is_loaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lmstudio, "FOLLOW_GRACE_SECONDS", 0.0)
+    fake = FakeLMStudio({SECOND: CONTEXT})
+    async with _client(tmp_path, fake) as client:
+        assert (await _chat(client, "loaded")).status_code == 200
+    assert fake.chats == [SECOND]
+    assert not any(call[0] in ("load", "unload") for call in fake.calls)
+
+
+async def test_a_cold_hidden_agent_waits_for_the_chats_own_request(tmp_path: Path) -> None:
+    """OpenCode sends the title request with the first message: no extra swap."""
+    fake = FakeLMStudio()
+    async with _client(tmp_path, fake) as client:
+        title = asyncio.create_task(_chat(client, "loaded"))
+        await asyncio.sleep(0.05)
+        chat = asyncio.create_task(_chat(client, "local2"))
+        await asyncio.gather(title, chat)
+    assert fake.chats == [SECOND, SECOND]
+    assert fake.calls.count(("load", SECOND)) == 1 and ("load", MAIN) not in fake.calls
+
+
+# --- turned off, or not available ------------------------------------------------------------
+
+
+async def test_turned_off_the_proxy_never_loads_or_unloads(tmp_path: Path) -> None:
+    fake = FakeLMStudio({MAIN: CONTEXT})
+    async with _client(tmp_path, fake, {"manageLoading": False}) as client:
+        await _chat(client, "local2")
+    assert fake.calls == []
+    assert fake.chats == [SECOND]  # sent as before (LM Studio refuses, as it would)
+
+
+async def test_without_the_native_api_requests_go_through(
+    tmp_path: Path, log_stream: io.StringIO
+) -> None:
+    fake = FakeLMStudio({MAIN: CONTEXT}, native_api=False)
+    async with _client(tmp_path, fake) as client:
+        assert (await _chat(client, "local")).status_code == 200
+        assert (await _chat(client, "local")).status_code == 200
+    assert fake.chats == [MAIN, MAIN]
+    (line,) = _lines(log_stream, "model_load")  # said once, then off
+    assert "error=load_api_missing" in line
+
+
+# --- small parts --------------------------------------------------------------------------
+
+
+def test_native_api_base_and_listing() -> None:
+    assert native_api_base("http://127.0.0.1:1234/v1") == "http://127.0.0.1:1234/api/v1"
+    assert native_api_base("http://localhost:1234/v1/") == "http://localhost:1234/api/v1"
+    payload = {
+        "models": [
+            {"key": MAIN, "loaded_instances": [{"id": MAIN, "config": {"context_length": 8}}]},
+            {"key": SECOND, "loaded_instances": []},
+            {"key": FOREIGN, "loaded_instances": [{"id": "x"}]},
+            "junk",
+        ]
+    }
+    assert parse_instances(payload) == {MAIN: [(MAIN, 8)], FOREIGN: [("x", None)]}
+    with pytest.raises(ValueError):
+        parse_instances({"data": []})
+
+
+def test_a_lease_is_released_once() -> None:
+    released: list[int] = []
+    lease = Lease(lambda: released.append(1))
+    lease.release()
+    lease.release()
+    assert released == [1]
