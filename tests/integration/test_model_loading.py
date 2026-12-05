@@ -22,6 +22,8 @@ from scopecraft.config import registry as reg
 from scopecraft.config.models import GlobalConfig
 from scopecraft.proxy import lmstudio
 from scopecraft.proxy.app import create_app
+from scopecraft.proxy.approval import PendingApproval
+from scopecraft.proxy.cloud_route import CloudRuntime
 from scopecraft.proxy.lmstudio import Lease, ModelManager, native_api_base, parse_instances
 from scopecraft.util import logging as sclog
 
@@ -156,23 +158,76 @@ def log_stream() -> Iterator[io.StringIO]:
         logger.removeHandler(handler)
 
 
+class FakeCloud:
+    """Records every request that reaches the cloud provider."""
+
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        return httpx.Response(200, json=REPLY)
+
+
+class Approver:
+    """Answers every cloud approval with `answer` and records what was asked."""
+
+    def __init__(self, answer: bool) -> None:
+        self.answer = answer
+        self.asked: list[PendingApproval] = []
+        self.runtime: CloudRuntime | None = None
+
+    def on_new(self, pending: PendingApproval) -> None:
+        self.asked.append(pending)
+        if self.runtime is not None:
+            asyncio.get_running_loop().call_soon(
+                self.runtime.approvals.decide, pending.id, self.answer
+            )
+
+
 def _client(
-    tmp_path: Path, fake: FakeLMStudio, local: dict[str, Any] | None = None
+    tmp_path: Path,
+    fake: FakeLMStudio,
+    local: dict[str, Any] | None = None,
+    *,
+    cloud: FakeCloud | None = None,
+    approver: Approver | None = None,
 ) -> httpx.AsyncClient:
+    """The proxy app; with `cloud`, the project allows the cloud (a fake provider)."""
     root = tmp_path / "acme"
     (root / ".scopecraft").mkdir(parents=True, exist_ok=True)
-    project = {"projectId": PID, "projectName": "Acme Widgets", "allowCloud": False}
+    project = {
+        "projectId": PID,
+        "projectName": "Acme Widgets",
+        "allowCloud": cloud is not None,
+        "isConfidential": False,
+    }
     (root / ".scopecraft" / "project.json").write_text(json.dumps(project))
     registry = tmp_path / "projects.json"
     reg.register(PID, root, registry=registry)
     config = GlobalConfig.model_validate(
-        {"local": {"model": MAIN, "secondModel": SECOND, **(local or {})}}
+        {
+            "local": {"model": MAIN, "secondModel": SECOND, **(local or {})},
+            "redaction": {"defaultProfile": str(tmp_path / "no-profile.yaml")},
+        }
     )
+    runtime = None
+    if cloud is not None:
+        runtime = CloudRuntime.build(
+            config,
+            key="gsk_FAKE0000000000000000000000000000000000000000000000000",
+            read_env_key=False,
+            transport=httpx.MockTransport(cloud),
+        )
+        if approver is not None:
+            approver.runtime = runtime
+            runtime.approvals.add_front_end(approver.on_new)
     transport = httpx.MockTransport(fake)
     app = create_app(
         config,
         transport=transport,
         registry=registry,
+        cloud=runtime,
         local_models=ModelManager(config.local, transport=transport),
     )
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE)
@@ -358,6 +413,67 @@ async def test_a_cold_hidden_agent_waits_for_the_chats_own_request(tmp_path: Pat
         await asyncio.gather(title, chat)
     assert fake.chats == [SECOND, SECOND]
     assert fake.calls.count(("load", SECOND)) == 1 and ("load", MAIN) not in fake.calls
+
+
+# --- security review of M10 (a9fbc56..3aa6a61) ----------------------------------------------
+
+
+async def test_a_lease_released_from_a_worker_thread_wakes_a_waiting_swap() -> None:
+    """Finding 1: Starlette runs a plain background function in a thread; the release
+    must still wake a request waiting to swap models."""
+    fake = FakeLMStudio({MAIN: CONTEXT})
+    config = GlobalConfig.model_validate({"local": {"model": MAIN, "secondModel": SECOND}})
+    manager = ModelManager(config.local, transport=httpx.MockTransport(fake))
+    lease = await manager.acquire(MAIN)  # a chat is answering on MAIN
+    waiting = asyncio.create_task(manager.acquire(SECOND))
+    await asyncio.sleep(0.05)
+    assert not waiting.done()  # it waits for that answer
+    await asyncio.to_thread(lease.release)  # as BackgroundTask(plain function) would
+    second = await asyncio.wait_for(waiting, timeout=5)
+    second.release()
+    assert fake.loaded() == {SECOND: [(SECOND, CONTEXT)]}
+    await manager.aclose()
+
+
+async def test_a_hidden_agents_failure_never_goes_to_the_cloud(tmp_path: Path) -> None:
+    """Finding 2: a title whose model cannot be loaded (or was unloaded by a swap) stays
+    a local failure, even when the cloud is allowed and approvals are answered yes."""
+    fake = FakeLMStudio({BIG_FOREIGN: CONTEXT})  # MAIN does not fit next to it
+    cloud, approver = FakeCloud(), Approver(answer=True)
+    async with _client(tmp_path, fake, cloud=cloud, approver=approver) as client:
+        response = await _chat(client, "scopecraft/loaded", text="Generate a title")
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "model_load_failed"
+    assert cloud.requests == [] and approver.asked == []
+
+
+@pytest.mark.parametrize("answer", [False, True])
+async def test_a_chats_load_failure_goes_to_the_cloud_only_through_approval(
+    tmp_path: Path, answer: bool
+) -> None:
+    """Finding 2: a chat request whose model cannot be loaded is a `local_error`, so with
+    the cloud allowed it goes through the usual redaction and approval."""
+    fake = FakeLMStudio({BIG_FOREIGN: CONTEXT})
+    cloud, approver = FakeCloud(), Approver(answer=answer)
+    async with _client(tmp_path, fake, cloud=cloud, approver=approver) as client:
+        response = await _chat(client, "scopecraft/local")
+    assert len(approver.asked) == 1
+    assert fake.chats == []  # LM Studio was never asked to answer
+    if answer:
+        assert response.status_code == 200 and len(cloud.requests) == 1
+        assert response.headers["X-Scopecraft-Trigger"] == "local_error"
+    else:
+        assert response.status_code == 403 and cloud.requests == []
+        assert response.json()["error"]["code"] == "approval_denied"
+
+
+async def test_with_loading_off_a_hidden_agent_never_asks_lm_studio(tmp_path: Path) -> None:
+    """Finding 3: with manageLoading false, `loaded` resolves without the native API."""
+    fake = FakeLMStudio({SECOND: CONTEXT})
+    async with _client(tmp_path, fake, {"manageLoading": False}) as client:
+        assert (await _chat(client, "loaded")).status_code == 400  # MAIN is not loaded
+    assert fake.calls == []
+    assert fake.chats == [MAIN]
 
 
 # --- turned off, or not available ------------------------------------------------------------

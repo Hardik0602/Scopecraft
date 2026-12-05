@@ -130,6 +130,7 @@ class ModelManager:
         self._in_use: dict[str, int] = {}
         self._busy = False  # a check or swap is running
         self._preferred: str | None = None  # the model asked for most recently
+        self._wakeups: set[asyncio.Task[None]] = set()  # kept so they are not collected
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -148,6 +149,8 @@ class ModelManager:
 
     async def resolve_loaded(self) -> str:
         """The model for a request that asked for `loaded` (the hidden agents)."""
+        if not self.enabled:  # never ask LM Studio when loading is not managed
+            return self._preferred or self.local.model
         if self._preferred is None:
             await asyncio.sleep(FOLLOW_GRACE_SECONDS)  # let the chat's own request arrive
         if self._preferred is not None:
@@ -207,10 +210,26 @@ class ModelManager:
         if follower:
             return Lease()  # never holds up a swap
         self._in_use[model] = self._in_use.get(model, 0) + 1
+        loop = asyncio.get_running_loop()  # _take runs inside acquire(), on the loop
 
         def release() -> None:
-            self._in_use[model] -= 1
-            asyncio.get_running_loop().create_task(self._notify())
+            # May run outside the event loop (Starlette runs a plain background function
+            # in a worker thread), so the count and the wake-up go through the loop
+            # (M10 security review, finding 1).
+            def done() -> None:
+                self._in_use[model] -= 1
+                task = loop.create_task(self._notify())
+                self._wakeups.add(task)
+                task.add_done_callback(self._wakeups.discard)
+
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if running is loop:
+                done()
+            else:
+                loop.call_soon_threadsafe(done)
 
         return Lease(release)
 

@@ -466,27 +466,29 @@ def create_app(
                 recheck=recheck,
             )
 
+        # A hidden agent's request (title, summary, compaction) never escalates on a local
+        # failure: unloading its model during a swap the proxy itself started would
+        # otherwise turn a title into a cloud request (M10 security review, finding 2).
+        fallback = decision.cloud_on_local_error and not follower
         # Load the model (or swap it in) first; a load failure is a local failure.
         try:
             lease = await local_models.acquire(prepared.body["model"], follower=follower)
         except UpstreamError as exc:
-            if decision.cloud_on_local_error:
+            if fallback:
                 return await to_cloud(exc)
             return _upstream_failure(exc, headers, meta, start)
         if prepared.stream:
-            return await _stream(
-                prepared, headers, meta, start, decision.cloud_on_local_error, to_cloud, lease
-            )
+            return await _stream(prepared, headers, meta, start, fallback, to_cloud, lease)
         try:
             payload = await local_client.complete(prepared)
         except UpstreamError as exc:
             lease.release()
-            if decision.cloud_on_local_error:
+            if fallback:
                 return await to_cloud(exc)
             return _upstream_failure(exc, headers, meta, start)
         finally:
             lease.release()  # the answer is complete (or failed); a swap may go ahead
-        if decision.cloud_on_local_error and not has_answer(payload):
+        if fallback and not has_answer(payload):
             return await to_cloud(None)
         log_event("request", **meta, status=200, latency_ms=_ms_since(start), **_usage(payload))
         return JSONResponse(strip_reply(payload, strip_blocks), headers=headers)
@@ -572,8 +574,8 @@ def create_app(
                 }
                 yield f"data: {json.dumps(event)}\n\n"
             finally:
+                lease.release()  # first: a cancelled aclose() must not skip it (review)
                 await upstream.aclose()
-                lease.release()
                 log_event(
                     "request" if error is None else "stream_error",
                     **meta,
@@ -583,6 +585,9 @@ def create_app(
                     **usage,
                 )
 
+        async def release_lease() -> None:  # async: Starlette runs it on the event loop
+            lease.release()
+
         stream_headers = {**headers, "Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
         # The background task also runs when the agent disconnects before the stream
         # starts (then `relay`'s finally never runs); release() is idempotent.
@@ -590,7 +595,7 @@ def create_app(
             relay(),
             media_type="text/event-stream",
             headers=stream_headers,
-            background=BackgroundTask(lease.release),
+            background=BackgroundTask(release_lease),
         )
 
     def _upstream_failure(
