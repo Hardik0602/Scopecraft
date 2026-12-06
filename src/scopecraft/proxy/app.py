@@ -71,10 +71,19 @@ from scopecraft.proxy.upstream import (
     PreparedRequest,
     UpstreamError,
     pick_local_model,
+    refused_fields,
     requested_slot,
 )
 from scopecraft.proxy.upstream import prepare_local_request as prepare
 from scopecraft.util.logging import FieldValue, log_event
+
+#: A background request's second chance (D24): given LM Studio's refusal, the request to
+#: send without `local.backgroundRequest` (or None: not a refusal of those fields), and
+#: what to call when that request was accepted.
+_Retry = tuple[
+    Callable[[UpstreamError], PreparedRequest | None],
+    Callable[[], None],
+]
 
 TOKEN_HEADER = "X-Scopecraft-Token"  # noqa: S105 - a header name, not a secret
 ROUTE_HEADER = "X-Scopecraft-Route"
@@ -203,6 +212,9 @@ def create_app(
     allowed_hosts = _LOOPBACK_HOSTS | {listen_host.lower()}
     token = config.proxy.local_token.encode()
     strip_blocks = config.local.strip_leading_blocks
+    # Models that refused `local.backgroundRequest` once: their background requests go
+    # without it until the proxy restarts (D24). Model ids only, never content.
+    background_refused: set[str] = set()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -435,7 +447,30 @@ def create_app(
                 "no_second_model",
                 headers,
             )
-        prepared = prepare(decision.body, config.local, model)
+        # Background requests (title, summary, compaction) get `local.backgroundRequest`
+        # over the agent's own fields, e.g. no thinking (D24); `plain` is the same request
+        # without them, sent once if the model refuses them.
+        fields = config.local.background_request if follower else {}
+        if fields and model in background_refused:
+            meta["background_fields"] = "skipped"
+            fields = {}
+        elif fields:
+            meta["background_fields"] = "set"
+        prepared = prepare(decision.body, config.local, model, background_fields=fields)
+        plain = prepare(decision.body, config.local, model) if fields else None
+        retry_model = model
+
+        def refused(exc: UpstreamError) -> PreparedRequest | None:
+            """The request to send again when the model refused the background fields."""
+            if plain is None or not refused_fields(exc):
+                return None
+            meta["background_fields"] = "dropped"
+            return plain
+
+        def accepted_plain() -> None:
+            """The plain request worked: skip the fields for this model from now on."""
+            background_refused.add(retry_model)
+
         meta.update(
             est_prompt_tokens=prepared.est_prompt_tokens,
             max_tokens=prepared.max_tokens,
@@ -482,9 +517,18 @@ def create_app(
                 return await to_cloud(exc)
             return _upstream_failure(exc, headers, meta, start)
         if prepared.stream:
-            return await _stream(prepared, headers, meta, start, fallback, to_cloud, lease)
+            return await _stream(
+                prepared, headers, meta, start, fallback, to_cloud, lease, (refused, accepted_plain)
+            )
         try:
-            payload = await local_client.complete(prepared)
+            try:
+                payload = await local_client.complete(prepared)
+            except UpstreamError as exc:
+                again = refused(exc)
+                if again is None:
+                    raise
+                payload = await local_client.complete(again)
+                accepted_plain()
         except UpstreamError as exc:
             lease.release()
             if fallback:
@@ -505,11 +549,14 @@ def create_app(
         fallback: bool,
         to_cloud: Callable[[UpstreamError | None], Awaitable[Response]],
         lease: Lease,
+        retry: _Retry,
     ) -> Response:
         """Relay a streamed local answer. `lease` is released when the stream ends,
         however it ends (also when the agent goes away before it starts)."""
         try:
-            return await _stream_held(prepared, headers, meta, start, fallback, to_cloud, lease)
+            return await _stream_held(
+                prepared, headers, meta, start, fallback, to_cloud, lease, retry
+            )
         except BaseException:
             lease.release()
             raise
@@ -522,9 +569,18 @@ def create_app(
         fallback: bool,
         to_cloud: Callable[[UpstreamError | None], Awaitable[Response]],
         lease: Lease,
+        retry: _Retry,
     ) -> Response:
+        refused, accepted_plain = retry
         try:
-            upstream = await local_client.open_stream(prepared)
+            try:
+                upstream = await local_client.open_stream(prepared)
+            except UpstreamError as exc:
+                again = refused(exc)
+                if again is None:
+                    raise
+                upstream = await local_client.open_stream(again)
+                accepted_plain()
         except UpstreamError as exc:
             lease.release()
             if fallback:

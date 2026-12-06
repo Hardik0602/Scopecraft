@@ -289,6 +289,10 @@ def test_doctor_reads_the_model_key_like_the_proxy(tmp_path: Path) -> None:
     data["agents"]["title"]["model"] = "scopecraft/extra/loaded"
     report = inspect_opencode_config(data, _url(), tmp_path)
     assert report.failures == [] and report.warnings == []
+    # The dict form `init` writes too (review of d29465d..7d01365, finding 1).
+    data["agents"]["summary"]["model"]["model"] = "extra/loaded"
+    report = inspect_opencode_config(data, _url(), tmp_path)
+    assert report.failures == [] and report.warnings == []
 
 
 def test_the_loaded_entry_says_it_is_for_background_tasks(tmp_path: Path) -> None:

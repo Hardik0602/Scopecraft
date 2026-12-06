@@ -6,6 +6,8 @@ The proxy forwards chat requests here. Before sending, `prepare_local_request`:
   `local.secondModel` when the agent asked for the `local2` model, else `local.model`
   (`pick_local_model`, D23);
 * adds `local.requestDefaults` fields the request does not set itself;
+* on a background request (the hidden agents' `loaded` model), sets the
+  `local.backgroundRequest` fields over the request's own (D24);
 * caps the requested output tokens so prompt + answer fit in
   `local.maxContextTokens` (OpenCode asks for 32,000; see decisions.md ideas).
   The prompt size is a chars/4 estimate, so this never refuses a request:
@@ -138,17 +140,25 @@ def pick_local_model(body: dict[str, Any], local: LocalConfig) -> tuple[LocalSlo
 
 
 def prepare_local_request(
-    body: dict[str, Any], local: LocalConfig, model: str | None = None
+    body: dict[str, Any],
+    local: LocalConfig,
+    model: str | None = None,
+    *,
+    background_fields: dict[str, Any] | None = None,
 ) -> PreparedRequest:
     """Return a copy of `body` adjusted for the local model (see module docstring).
 
     `model` is the id to send (from `pick_local_model`); None means `local.model`.
+    `background_fields` (a background request's `local.backgroundRequest`, D24) are set
+    over whatever the request and `local.requestDefaults` say.
     The caller's dict is never modified.
     """
     out = dict(body)
     for key, value in local.request_defaults.items():
         if key not in out:
             out[key] = copy.deepcopy(value)
+    for key, value in (background_fields or {}).items():
+        out[key] = copy.deepcopy(value)
     out["model"] = model or local.model
 
     est = estimate_prompt_tokens(out)
@@ -318,3 +328,13 @@ class LocalStream:
 
     async def aclose(self) -> None:
         await self._response.aclose()
+
+
+#: LM Studio statuses that mean "this request's fields are not accepted": a background
+#: request refused with one of them is sent once more without `local.backgroundRequest`.
+FIELD_REFUSAL_STATUSES = frozenset({400, 422})
+
+
+def refused_fields(exc: UpstreamError) -> bool:
+    """Did the local server refuse the request itself (not fail to answer it)?"""
+    return exc.upstream_status in FIELD_REFUSAL_STATUSES

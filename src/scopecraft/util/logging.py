@@ -62,6 +62,9 @@ VOCABULARY: Mapping[str, frozenset[str]] = {
     "route": frozenset({"local", "cloud", "none", "proxy"}),
     # which local model a local request used (D23)
     "local_model": frozenset({"main", "second"}),
+    # local.backgroundRequest on a background request (D24): set on it, dropped after the
+    # model refused it (sent again without), or skipped (that model refused it before)
+    "background_fields": frozenset({"set", "dropped", "skipped"}),
     "cloud": frozenset({"allowed", "blocked"}),
     "reason": frozenset(
         {
@@ -212,6 +215,7 @@ FIELD_ORDER: tuple[str, ...] = (
     "port",
     "local_model",
     "followed",
+    "background_fields",
     "unloaded",
 )
 FIELDS = frozenset(FIELD_ORDER)

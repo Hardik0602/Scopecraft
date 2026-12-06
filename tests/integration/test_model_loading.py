@@ -70,6 +70,8 @@ class FakeLMStudio:
         self.unloaded_while_answering: list[str] = []
         self.hold: asyncio.Event | None = None
         self.hold_only: str | None = None  # hold only requests whose text contains this
+        # 400 for a chat request that sets this field to this value
+        self.refuse_field: tuple[str, Any] | None = None
 
     def used(self) -> float:
         return sum(SIZES_GB[key] * len(found) for key, found in self.instances.items())
@@ -132,6 +134,12 @@ class FakeLMStudio:
         model = body["model"]
         self.chats.append(model)
         self.chat_bodies.append(body)
+        if (
+            self.refuse_field is not None
+            and body.get(self.refuse_field[0], ...) == (self.refuse_field[1])
+        ):
+            message = f"Unsupported value for '{self.refuse_field[0]}'"
+            return httpx.Response(400, json={"error": {"message": message}})
         if not self.instances.get(model):
             return httpx.Response(400, json={"error": f"{model} is not loaded"})
         self.answering[model] = self.answering.get(model, 0) + 1
@@ -238,9 +246,15 @@ def _client(
 
 
 async def _chat(
-    client: httpx.AsyncClient, model: str, *, stream: bool = False, text: str = "Say OK."
+    client: httpx.AsyncClient,
+    model: str,
+    *,
+    stream: bool = False,
+    text: str = "Say OK.",
+    extra: dict[str, Any] | None = None,
 ) -> httpx.Response:
     body = {"model": model, "messages": [{"role": "user", "content": text}], "stream": stream}
+    body.update(extra or {})
     return await client.post(f"/p/{PID}/v1/chat/completions", json=body)
 
 
@@ -472,9 +486,11 @@ async def test_a_chats_load_failure_goes_to_the_cloud_only_through_approval(
 
 
 async def test_with_loading_off_a_hidden_agent_never_asks_lm_studio(tmp_path: Path) -> None:
-    """Finding 3: with manageLoading false, `loaded` resolves without the native API."""
+    """Finding 3: with manageLoading false, `loaded` resolves without the native API.
+    (`backgroundRequest` off: its retry after LM Studio's 400 is tested in its own section.)"""
     fake = FakeLMStudio({SECOND: CONTEXT})
-    async with _client(tmp_path, fake, {"manageLoading": False}) as client:
+    local = {"manageLoading": False, "backgroundRequest": {}}
+    async with _client(tmp_path, fake, local) as client:
         assert (await _chat(client, "loaded")).status_code == 400  # MAIN is not loaded
     assert fake.calls == []
     assert fake.chats == [MAIN]
@@ -591,3 +607,85 @@ async def test_sc_models_in_a_background_request_is_not_answered_by_the_proxy(
         chat = await _chat(client, "scopecraft/local", text="/sc-models")
     assert title.headers["X-Scopecraft-Route"] == "local" and fake.chats == [MAIN]
     assert chat.headers["X-Scopecraft-Route"] == "proxy"
+
+
+# --- background request fields (M11, D24) ------------------------------------------------------
+
+LOW = {"reasoning_effort": "low"}  # what OpenCode's title request sends
+
+
+async def test_background_requests_get_the_fields_and_user_chats_do_not(
+    tmp_path: Path, log_stream: io.StringIO
+) -> None:
+    """The title request's own `low` is replaced by `none` (a thinking model then names the
+    chat at once: M11 spike, 0.5 s instead of 39 s and an empty title); the user's own
+    chat keeps exactly what the agent sent."""
+    fake = FakeLMStudio({MAIN: CONTEXT})
+    async with _client(tmp_path, fake) as client:
+        assert (await _chat(client, "local", extra=LOW)).status_code == 200
+        assert (await _chat(client, "loaded", extra=LOW)).status_code == 200
+        assert (await _chat(client, "local")).status_code == 200
+    user_low, title, user_plain = fake.chat_bodies
+    assert user_low["reasoning_effort"] == "low"
+    assert title["reasoning_effort"] == "none"
+    assert "reasoning_effort" not in user_plain
+    lines = _lines(log_stream, "request")
+    assert ["background_fields=set" in line for line in lines] == [False, True, False]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_model_that_refuses_the_fields_gets_the_request_again_without(
+    tmp_path: Path, log_stream: io.StringIO, stream: bool
+) -> None:
+    """Any model works: one that refuses the field answers the request sent again without
+    it, and from then on gets it without (once per proxy run, per model)."""
+    fake = FakeLMStudio({MAIN: CONTEXT})
+    fake.refuse_field = ("reasoning_effort", "none")
+    async with _client(tmp_path, fake) as client:
+        first = await _chat(client, "loaded", stream=stream, extra=LOW)
+        second = await _chat(client, "loaded", stream=stream, extra=LOW)
+    assert (first.status_code, second.status_code) == (200, 200)
+    assert "OK" in first.text and "OK" in second.text
+    sent = [b.get("reasoning_effort") for b in fake.chat_bodies]
+    assert sent == ["none", "low", "low"]  # refused, sent again as the agent asked; remembered
+    lines = _lines(log_stream, "request")
+    assert "background_fields=dropped" in lines[0] and "background_fields=skipped" in lines[1]
+    assert "Unsupported" not in log_stream.getvalue()  # LM Studio's text is not logged
+
+
+async def test_another_refusal_is_sent_once_more_and_not_remembered(
+    tmp_path: Path, log_stream: io.StringIO
+) -> None:
+    """LM Studio's wording for a refused field is unknown, so any 400 gets one retry. When
+    that fails too, the field was not the cause: the model is not marked, and the error
+    the agent sees is LM Studio's own."""
+    fake = FakeLMStudio({SECOND: CONTEXT})
+    async with _client(tmp_path, fake, {"manageLoading": False}) as client:
+        first = await _chat(client, "loaded")  # MAIN is not loaded: 400 both times
+        second = await _chat(client, "loaded")
+    assert (first.status_code, second.status_code) == (400, 400)
+    assert "is not loaded" in first.json()["error"]["message"]
+    assert [b.get("reasoning_effort") for b in fake.chat_bodies] == ["none", None] * 2
+    errors = _lines(log_stream, "upstream_error")
+    assert all("background_fields=dropped" in line for line in errors)
+
+
+async def test_background_fields_can_be_turned_off(tmp_path: Path, log_stream: io.StringIO) -> None:
+    fake = FakeLMStudio({MAIN: CONTEXT})
+    async with _client(tmp_path, fake, {"backgroundRequest": {}}) as client:
+        assert (await _chat(client, "loaded", extra=LOW)).status_code == 200
+    assert fake.chat_bodies[0]["reasoning_effort"] == "low"
+    assert "background_fields" not in log_stream.getvalue()
+
+
+async def test_a_refusal_never_sends_a_background_request_to_the_cloud(
+    tmp_path: Path,
+) -> None:
+    """With the cloud allowed, a background request LM Studio refuses twice is answered with
+    the local error: the retry without the fields is the only second chance."""
+    fake = FakeLMStudio({SECOND: CONTEXT})
+    cloud = FakeCloud()
+    async with _client(tmp_path, fake, {"manageLoading": False}, cloud=cloud) as client:
+        response = await _chat(client, "loaded")
+    assert response.status_code == 400
+    assert cloud.requests == []

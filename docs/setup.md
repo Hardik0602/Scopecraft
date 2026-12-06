@@ -385,6 +385,8 @@ Settings are saved in the project's hidden `.scopecraft` folder. To change them 
    - The assistant runs `scopecraft state add ...` and reports an id such as `e-0001`.
    - In Obsidian, open the `projects` folder, then your project's folder, then `mindmap.canvas`: the decision appears on the map.
 
+Chat titles and summaries come back quickly on any model: Scopecraft asks LM Studio to answer those without "thinking" (setting `local.backgroundRequest`, shown when the proxy starts), and a model that does not accept that simply gets them as before. Your own chats are not changed.
+
 To see which models Scopecraft uses, send `/sc-models` in a chat: the proxy answers by itself (no model is asked) and says how to change them. `/sc-models` only shows them; change them with `scopecraft models set` in Terminal. Every cloud approval also names the model the text would go to.
 
 That is a working session. You can also use OpenCode in Terminal instead of OpenChamber: `cd` into the project folder and run `opencode`.
@@ -495,6 +497,7 @@ It prints `0` too. If the first check says `0` and the second does not, the help
 | `doctor`: `opencode` WARN, `opencode models` failed | OpenCode's background service did not start | Run `opencode models` in the project folder to see the error; restart the Mac if it persists |
 | `doctor`: the search_vault server command does not exist | Scopecraft was reinstalled differently since the project was set up | Delete `opencode.json` in the project folder and run `scopecraft init` again |
 | The assistant does not search the documentation | It decides on its own | Ask it to search the docs first |
+| A new chat keeps the title `New session` for a long time, or LM Studio stays busy after an answer | A "thinking" model is naming the chat; it ignored the no-thinking setting (`local.backgroundRequest`), or that setting was turned off | Check the line `background requests` when the proxy starts; keep the default `{reasoning_effort: none}`, or pick a second model that does not think |
 | A request is refused with `the request is about ... tokens, more than local.maxContextTokens` (code `context_overflow`; the proxy log shows `route=none` and `trigger=context_overflow`) | The conversation got too long for the local model, and the cloud is off. It often happens right after a long answer was cut off and OpenCode asked the model to continue | Type `/compact` in the chat and ask again, or start a new chat |
 | The proxy log shows `cloud=blocked reason=...` | The request was kept off the cloud (see below) | Depends on the reason |
 

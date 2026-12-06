@@ -189,7 +189,7 @@ def _model_key(model: Any) -> str | None:
     part after the last `/`, as the proxy reads it (`upstream.requested_slot`)."""
     if isinstance(model, dict):
         key = model.get("model")
-        return key if isinstance(key, str) else None
+        return key.rsplit("/", 1)[-1] if isinstance(key, str) else None
     return model.rsplit("/", 1)[-1] if isinstance(model, str) and "/" in model else None
 
 
@@ -306,9 +306,8 @@ def inspect_opencode_config(data: Any, expected_url: str, project_dir: Path) -> 
             report.warnings.append(
                 f"background agents ({', '.join(old_pins)}) are not on the "
                 f"{LOADED_MODEL_KEY!r} model, so a /cloud message can also send their "
-                "background requests to the cloud; run `scopecraft models set` (Enter keeps "
-                "the models) "
-                "to update this project"
+                "background requests to the cloud; run `scopecraft models set` "
+                "(Enter keeps the models) to update this project"
             )
     policies = data.get("policies")
     if not (

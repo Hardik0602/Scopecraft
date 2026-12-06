@@ -251,6 +251,12 @@ class LocalConfig(ConfigModel):
     # Request fields the proxy adds to every local request that does not set them itself,
     # e.g. {"reasoning_effort": "none"} for hybrid models that think by default.
     request_defaults: dict[str, Any] = Field(default_factory=dict)
+    # Request fields the proxy sets on background requests (the hidden agents' `loaded`
+    # model: title, summary, compaction), replacing what the agent sent. "none" makes a
+    # thinking model answer at once (M11 spike: Qwen 3.5 title 0.5 s instead of 39 s and
+    # empty); a model that refuses a field gets the request again without them (D24).
+    # {} turns it off. The user's own chats never get these fields.
+    background_request: dict[str, Any] = Field(default_factory=lambda: {"reasoning_effort": "none"})
     # Blocks removed from the very start of a local model's answer, e.g. thinking
     # markers the server did not separate out. Only a block at the start is removed.
     strip_leading_blocks: list[TextBlock] = Field(default_factory=_default_strip_blocks)
@@ -260,7 +266,7 @@ class LocalConfig(ConfigModel):
     def _endpoint(cls, value: str) -> str:
         return _check_http_url(value, require_https=False)
 
-    @field_validator("request_defaults")
+    @field_validator("request_defaults", "background_request")
     @classmethod
     def _request_defaults(cls, value: dict[str, Any]) -> dict[str, Any]:
         reserved = sorted(set(value) & RESERVED_REQUEST_FIELDS)

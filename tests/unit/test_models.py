@@ -207,6 +207,25 @@ def test_local_request_defaults_must_be_a_mapping() -> None:
     assert "local.requestDefaults" in _error_locs(exc)
 
 
+def test_background_request_default_and_off() -> None:
+    """M11, D24: background requests (titles, summaries) ask for no thinking by default."""
+    assert GlobalConfig().local.background_request == {"reasoning_effort": "none"}
+    assert _global({"local": {"backgroundRequest": {}}}).local.background_request == {}
+
+
+@pytest.mark.parametrize("field", ["model", "messages", "stream", "tools", "tool_choice"])
+def test_background_request_cannot_set_reserved_fields(field: str) -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"local": {"backgroundRequest": {field: "x"}}})
+    assert "local.backgroundRequest" in _error_locs(exc)
+
+
+def test_background_request_must_be_a_mapping() -> None:
+    with pytest.raises(ValidationError) as exc:
+        _global({"local": {"backgroundRequest": "none"}})
+    assert "local.backgroundRequest" in _error_locs(exc)
+
+
 @pytest.mark.parametrize("listen", ["127.0.0.1:8787", "127.0.0.2:1", "[::1]:8787"])
 def test_listen_loopback_ok(listen: str) -> None:
     assert _global({"proxy": {"listen": listen}}).proxy.listen == listen

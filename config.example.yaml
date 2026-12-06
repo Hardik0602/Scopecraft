@@ -33,6 +33,7 @@ local:
   manageLoading: true                     # the proxy loads the model a chat needs (at maxContextTokens) and unloads Scopecraft's other model when LM Studio has no room (M10b); false: LM Studio loads models itself, at its default context
   loadTimeoutSeconds: 300                 # how long one model load may take (1 to 3600)
   requestDefaults: {}                     # fields added to every local request that does not set them, e.g. {reasoning_effort: none} for models that think by default
+  backgroundRequest: {reasoning_effort: none}   # fields set on background requests only (chat titles, summaries, compaction), replacing the agent's: a thinking model then names a chat at once; a model that refuses a field gets the request again without it; {} turns it off
   stripLeadingBlocks:                     # removed from the very start of a local answer (Gemma 4 streams this thinking block after tool results; M4)
     - start: "<|channel>"
       end: "<channel|>"

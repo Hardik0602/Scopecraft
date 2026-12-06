@@ -381,3 +381,12 @@ These fixes are in `b6cfdef` and have not had a fresh-session review of their ow
 | 2 | nit | The background size-rule test did not check that a blocked `context_overflow` is refused | **Fixed:** `tests/unit/test_proxy_routing_rules.py::test_a_background_request_still_obeys_the_size_rule_and_blocks` now asserts the refusal (it already held) |
 | 3 | nit | Only `proxy/app.py` stopped a background request from falling back to the cloud after a local error; `decide_route` still returned `cloud_on_local_error=True` | **Fixed:** the router clears it for background requests. `tests/unit/test_proxy_routing_rules.py::test_a_background_request_never_falls_back_to_the_cloud_on_a_local_error` (fails on `d29465d`); `::test_a_background_cloud_marker_is_answered_locally_not_refused[False]` tightened (fails on `d29465d`) |
 | 4 | nit | Doctor's `_model_key` split on the first `/` while the proxy uses the last (false warnings only), and the warning named only "title or summary" | **Fixed:** split on the last `/`; the warning says "background requests". `tests/unit/test_opencode_config.py::test_doctor_reads_the_model_key_like_the_proxy` and `::test_doctor_warns_when_the_hidden_agents_are_not_on_loaded` (both fail on `d29465d`) |
+
+## 22. Security review of the §21 fixes (fresh session, 2026-12-06, `d29465d..7d01365`)
+
+`/security-review d29465d..HEAD` (one commit, `7d01365`): **no blocking finding**; the router change only removes a route to the cloud (defence in depth beside `proxy/app.py`), and no test was weakened. Both nits fixed (2026-12-06):
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| 1 | nit | `_model_key` read string entries after the last `/` but returned the dict form's `model` value whole, so `{"model": "extra/loaded"}` gave a false doctor warning (fail-safe) | **Fixed:** both forms take the part after the last `/`. `tests/unit/test_opencode_config.py::test_doctor_reads_the_model_key_like_the_proxy` (the dict case fails on `7d01365`) |
+| 2 | nit | The doctor warning string was split into pieces at odd places (cosmetic) | **Fixed:** same text, split cleanly |

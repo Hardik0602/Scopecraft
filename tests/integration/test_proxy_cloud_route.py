@@ -1136,7 +1136,7 @@ async def test_no_log_line_or_terminal_output_holds_content(
     elif path == "handler_exception":
         message = f"Review this file:\n{text}"
 
-        def explode(*_args: Any) -> Any:
+        def explode(*_args: Any, **_kwargs: Any) -> Any:
             raise ValueError(f"cannot prepare {text}")
 
         monkeypatch.setattr("scopecraft.proxy.app.prepare", explode)

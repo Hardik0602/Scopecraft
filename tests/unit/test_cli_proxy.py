@@ -279,6 +279,22 @@ def test_start_with_cloud_disabled(
     assert "cloud: disabled (cloud.enabled: false)" in result.output
 
 
+def test_start_names_the_background_request_fields(
+    config_file: Callable[[str], Path],
+    lmstudio: Callable[[bool], None],
+    served: list[dict[str, Any]],
+) -> None:
+    """M11, D24: the user can see what background requests (titles) are sent with."""
+    config_file(f"proxy:\n  listen: 127.0.0.1:{_free_port()}\n")
+    result = runner.invoke(app, ["proxy", "start"])
+    assert 'background requests (chat titles, summaries): reasoning_effort="none"' in (
+        result.output
+    )
+    config_file(f"proxy:\n  listen: 127.0.0.1:{_free_port()}\nlocal:\n  backgroundRequest: {{}}\n")
+    result = runner.invoke(app, ["proxy", "start"])
+    assert "background requests: sent as the agent asks" in result.output
+
+
 def test_start_with_approval_off_says_so(
     config_file: Callable[[str], Path],
     lmstudio: Callable[[bool], None],
