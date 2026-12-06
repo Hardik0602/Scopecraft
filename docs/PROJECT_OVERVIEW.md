@@ -2,7 +2,7 @@
 
 *A local-first AI development assistant for ServiceNow developers.*
 
-> **Status:** Built and tested through milestone M9 on one Mac setup (see `docs/decisions.md` for the evidence); the setup guide in `docs/setup.md` has not yet been followed on a fresh Mac (planned for later, D18). The hardening milestone (M9: threat review, dependency audit, log and error review, performance) is done, with seven independent security reviews and no blocking finding; use the cloud route with real client code only if the provider's terms and the client's contract allow sending redacted code (otherwise `allowCloud: false`).
+> **Status:** Built and tested through milestone M11 (see `docs/decisions.md` for the evidence); the setup guide in `docs/setup.md` was followed on a second Mac on 2026-12-04 to a working session, after the fixes in D22 (that Mac already had Homebrew, git and Obsidian). The hardening milestone (M9: threat review, dependency audit, log and error review, performance) is done, and sixteen independent security reviews (M9 to M11) had no blocking finding; use the cloud route with real client code only if the provider's terms and the client's contract allow sending redacted code (otherwise `allowCloud: false`).
 >
 > **Independence notice:** "Scopecraft" is the project name (chosen in M0, D7; the working title was "ServiceNow Assist"). This is an independent project. It is not made by, endorsed by, or affiliated with ServiceNow, and it is not ServiceNow's own "Now Assist" product. ServiceNow is a trademark of ServiceNow, Inc.
 

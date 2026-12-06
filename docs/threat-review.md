@@ -411,3 +411,14 @@ What remains: a swap that starts in the moment between that check and the retry 
 |---|---|---|---|
 | 1 | medium | The §23 check compared the model asked for last, which is not always the one being swapped in: with chat B waiting for the second model and chat C asking for the main one again, B's swap ended a title on the main model, the title was sent again, the main model was loaded back, and B failed (503) or, with the cloud allowed and `requireApproval: false`, went to the cloud unasked (redacted) | **Fixed:** the proxy counts the unloads it starts (`ModelManager.unloads`, before the call) and never sends a background request again if one started since that request's model was ready; the `wanted()` check stays. `tests/integration/test_model_loading.py::test_a_title_ended_by_a_waiting_switch_is_not_sent_again` (streamed or not, cloud on or off; all four fail on `39eda70`) |
 | 2 | low (since M6) | An answer that came from the cloud after a local failure carried `X-Scopecraft-Route: local` (the log line was right) | **Fixed:** `cloud`, as for every cloud route. `tests/integration/test_proxy_cloud_route.py::test_local_error_goes_to_the_cloud` asserts it (fails on `39eda70`) |
+
+## 25. Security review of the §24 fixes (fresh session, 2026-12-06, `39eda70..1a8ff6e`)
+
+`/security-review 39eda70..HEAD` (one commit, `1a8ff6e`): **no blocking finding**; the retry guard holds for streamed and plain requests, and if it is ever wrong it only skips a retry. Both findings are wording, fixed in the docs with no code change:
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| 1 | low | `X-Scopecraft-Route` says `cloud` on an error of the cloud route where nothing was sent; guide §7.3 promised `none` for refused requests | **Fixed (docs):** §7.3 now says `cloud` means the cloud route was chosen. No data leaks, and nothing in `src/` reads the header |
+| 2 | nit | Guide §7.3 and D24 said "since the request began"; the code counts from when the request's model was ready | **Fixed (docs)** |
+
+Accepted: a swap that starts its unload between the check and LM Studio receiving the retry can still make LM Studio load the old model back. At worst the waiting chat fails or takes the normal `local_error` route, with redaction and any configured approval. It needs a model that refuses `local.backgroundRequest`; neither model tested does.
