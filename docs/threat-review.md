@@ -401,4 +401,13 @@ These fixes are in `b6cfdef` and have not had a fresh-session review of their ow
 | 2 | nit | The "never to the cloud" test had no approver, so it could not see an approved send | **Fixed:** `::test_a_refusal_never_sends_a_background_request_to_the_cloud` uses an approver that says yes and asserts it was never asked |
 | 3 | nit | "Never asks LM Studio's native API with loading off" was no longer checked with the default `backgroundRequest` | **Fixed:** asserted in `::test_another_refusal_is_sent_once_more_and_not_remembered` |
 
-What remains: a chat that asks for another model in the moment between that check and the retry reaching LM Studio can still meet it; the swap then ends the retry as it would any background request.
+What remains: a swap that starts in the moment between that check and the retry reaching LM Studio can still meet it. Finding 1's fix was incomplete; see §24.
+
+## 24. Security review of the §23 fixes (fresh session, 2026-12-06, `3743eb8..39eda70`)
+
+`/security-review 3743eb8..HEAD` (one commit, `39eda70`): **no blocking finding**. Both findings fixed (2026-12-06):
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| 1 | medium | The §23 check compared the model asked for last, which is not always the one being swapped in: with chat B waiting for the second model and chat C asking for the main one again, B's swap ended a title on the main model, the title was sent again, the main model was loaded back, and B failed (503) or, with the cloud allowed and `requireApproval: false`, went to the cloud unasked (redacted) | **Fixed:** the proxy counts the unloads it starts (`ModelManager.unloads`, before the call) and never sends a background request again if one started since that request's model was ready; the `wanted()` check stays. `tests/integration/test_model_loading.py::test_a_title_ended_by_a_waiting_switch_is_not_sent_again` (streamed or not, cloud on or off; all four fail on `39eda70`) |
+| 2 | low (since M6) | An answer that came from the cloud after a local failure carried `X-Scopecraft-Route: local` (the log line was right) | **Fixed:** `cloud`, as for every cloud route. `tests/integration/test_proxy_cloud_route.py::test_local_error_goes_to_the_cloud` asserts it (fails on `39eda70`) |

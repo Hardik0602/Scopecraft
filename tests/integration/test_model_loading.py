@@ -734,3 +734,49 @@ async def test_a_title_ended_by_a_switch_is_not_sent_again(
         assert (await _chat(client, "loaded", text="Generate a title")).status_code == 200
     titles = [line for line in log_stream.getvalue().splitlines() if "followed=true" in line]
     assert "background_fields=set" in titles[-1]
+
+
+@pytest.mark.parametrize("cloud_on", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_title_ended_by_a_waiting_switch_is_not_sent_again(
+    tmp_path: Path, log_stream: io.StringIO, stream: bool, cloud_on: bool
+) -> None:
+    """Security review of 3743eb8..39eda70, finding 1: the model asked for last is not
+    always the one being swapped in. Chat B waits for SECOND while chat A answers on MAIN;
+    chat C then asks for MAIN again. When A ends, B's swap unloads MAIN and ends the title
+    there: sending it again loaded MAIN back, and B failed (or went to the cloud)."""
+    fake = FakeLMStudio({MAIN: CONTEXT})
+    fake.like_lm_studio = True
+    cloud = FakeCloud() if cloud_on else None
+    extra = {"cloud": {"enabled": True, "requireApproval": False}} if cloud_on else None
+    a_ends, title_ends = asyncio.Event(), asyncio.Event()
+    async with _client(tmp_path, fake, cloud=cloud, extra=extra) as client:
+        fake.hold, fake.hold_only = a_ends, "long answer"
+        chat_a = asyncio.create_task(_chat(client, "local", text="long answer"))
+        while not fake.answering.get(MAIN):
+            await asyncio.sleep(0.01)
+        chat_b = asyncio.create_task(_chat(client, "local2", stream=stream))
+        await asyncio.sleep(0.05)  # B has asked for SECOND and waits for A
+        assert not chat_b.done()
+        assert (await _chat(client, "local")).status_code == 200  # C: MAIN is wanted again
+        fake.hold, fake.hold_only = title_ends, "Generate a title"
+        title = asyncio.create_task(_chat(client, "loaded", text="Generate a title", stream=stream))
+        while fake.answering.get(MAIN, 0) < 2:
+            await asyncio.sleep(0.01)
+        a_ends.set()
+        await chat_a
+        answer = await asyncio.wait_for(chat_b, timeout=5)
+        ended = await asyncio.wait_for(title, timeout=5)
+        assert answer.status_code == 200 and "OK" in answer.text
+        assert answer.headers["X-Scopecraft-Route"] == "local"
+        assert "X-Scopecraft-Trigger" not in answer.headers
+        assert ended.status_code == 400
+        assert fake.loaded() == {SECOND: [(SECOND, CONTEXT)]}
+        assert fake.chats == [MAIN, MAIN, MAIN, SECOND]  # the title was sent once
+        # Not remembered as a refusal.
+        fake.hold = None
+        assert (await _chat(client, "local")).status_code == 200
+        assert (await _chat(client, "loaded", text="Generate a title")).status_code == 200
+    assert cloud is None or cloud.requests == []
+    titles = [line for line in log_stream.getvalue().splitlines() if "followed=true" in line]
+    assert "background_fields=set" in titles[-1]

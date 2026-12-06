@@ -496,6 +496,7 @@ async def test_local_error_goes_to_the_cloud(
         r = await c.post(_url(), json=_chat(CONFIDENTIAL, stream=stream))
     assert r.status_code == 200, r.text
     assert r.headers[TRIGGER_HEADER] == "local_error"
+    assert r.headers["X-Scopecraft-Route"] == "cloud"  # not the first, local decision
     assert len(proxy.local.requests) == 1 and len(proxy.cloud.requests) == 1
     _no_seed_in(proxy.cloud.requests[0].content.decode())
 

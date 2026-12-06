@@ -132,6 +132,9 @@ class ModelManager:
         self._busy = False  # a check or swap is running
         self._preferred: str | None = None  # the model asked for most recently
         self._wakeups: set[asyncio.Task[None]] = set()  # kept so they are not collected
+        # How many unloads the proxy has started. A background request that fails after
+        # this changed may have been ended by a swap (security review of 39eda70).
+        self.unloads = 0
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -338,6 +341,7 @@ class ModelManager:
         raise self._status_error(f"load {model}", response)
 
     async def _unload(self, instance: str) -> None:
+        self.unloads += 1  # before the call: LM Studio ends the model's requests during it
         response = await self._call("POST", "/models/unload", json={"instance_id": instance})
         if response.status_code not in (200, 404):  # 404: already gone
             raise self._status_error(f"unload {instance}", response)

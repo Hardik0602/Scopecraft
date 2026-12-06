@@ -459,15 +459,20 @@ def create_app(
         prepared = prepare(decision.body, config.local, model, background_fields=fields)
         plain = prepare(decision.body, config.local, model) if fields else None
         retry_model = model
+        unloads_before = local_models.unloads  # read again once the model is loaded
 
         def refused(exc: UpstreamError) -> PreparedRequest | None:
             """The request to send again when the model refused the background fields."""
             if plain is None or not refused_fields(exc):
                 return None
-            # The user's chat moved to another model: this 400 is the swap unloading ours,
-            # not a refused field. Asking again would make LM Studio load it back on
-            # demand, and the chat's own model would no longer fit (security review of
-            # 7d01365..3743eb8, finding 1).
+            # The proxy unloaded a model since this request started, or the user's chats
+            # now want another one: this 400 can be the swap ending our request, not a
+            # refused field. Asking again would make LM Studio load our model back on
+            # demand, and the chat's own model would no longer fit. `wanted()` alone is
+            # not enough: with several chats, the model asked for last need not be the
+            # one being swapped in (security reviews of 3743eb8 and 39eda70).
+            if local_models.unloads != unloads_before:
+                return None
             if local_models.wanted() not in (None, retry_model):
                 return None
             meta["background_fields"] = "dropped"
@@ -498,7 +503,7 @@ def create_app(
                 log_event(
                     "upstream_error", **meta, error="upstream_body", latency_ms=_ms_since(start)
                 )
-            cloud_headers = {**headers, TRIGGER_HEADER: "local_error"}
+            cloud_headers = {**headers, ROUTE_HEADER: "cloud", TRIGGER_HEADER: "local_error"}
             return await run_cloud(
                 runtime,
                 config,
@@ -522,6 +527,7 @@ def create_app(
             if fallback:
                 return await to_cloud(exc)
             return _upstream_failure(exc, headers, meta, start)
+        unloads_before = local_models.unloads
         if prepared.stream:
             return await _stream(
                 prepared, headers, meta, start, fallback, to_cloud, lease, (refused, accepted_plain)
