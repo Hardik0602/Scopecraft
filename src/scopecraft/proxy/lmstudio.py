@@ -145,6 +145,11 @@ class ModelManager:
             models.append(self.local.second_model)
         return models
 
+    def wanted(self) -> str | None:
+        """The model the user's chats asked for most recently (None before the first).
+        It changes as soon as a chat asks for another model, before any swap starts."""
+        return self._preferred
+
     def slot_of(self, model: str) -> LocalSlot:
         return "second" if model == self.local.second_model else "main"
 

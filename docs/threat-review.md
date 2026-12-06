@@ -390,3 +390,15 @@ These fixes are in `b6cfdef` and have not had a fresh-session review of their ow
 |---|---|---|---|
 | 1 | nit | `_model_key` read string entries after the last `/` but returned the dict form's `model` value whole, so `{"model": "extra/loaded"}` gave a false doctor warning (fail-safe) | **Fixed:** both forms take the part after the last `/`. `tests/unit/test_opencode_config.py::test_doctor_reads_the_model_key_like_the_proxy` (the dict case fails on `7d01365`) |
 | 2 | nit | The doctor warning string was split into pieces at odd places (cosmetic) | **Fixed:** same text, split cleanly |
+
+## 23. Security review of M11 (fresh session, 2026-12-06, `7d01365..3743eb8`)
+
+`/security-review 7d01365..HEAD` (one commit, `3743eb8`: `local.backgroundRequest` and its retry, D24): **no blocking finding**; both sends of the retry use the local client, and the fields come only from the global config. All three findings fixed (2026-12-06):
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| 1 | medium | A background request ended by a model switch gets LM Studio's 400, which the retry took for a refused field: sending it again could make LM Studio load the old model back on demand while the proxy loaded the new one, so the user's own chat failed (`model_load_failed`) and, with the cloud allowed, could take the `local_error` route (redacted; unasked with `requireApproval: false`). It also marked the model as refusing the field | **Fixed:** no retry once the user's chats ask for another model (`ModelManager.wanted()`, which changes before the swap starts). `tests/integration/test_model_loading.py::test_a_title_ended_by_a_switch_is_not_sent_again[False/True]` (the chat got a 503 on `3743eb8`), with a fake that ends requests on unload and loads models on demand like LM Studio |
+| 2 | nit | The "never to the cloud" test had no approver, so it could not see an approved send | **Fixed:** `::test_a_refusal_never_sends_a_background_request_to_the_cloud` uses an approver that says yes and asserts it was never asked |
+| 3 | nit | "Never asks LM Studio's native API with loading off" was no longer checked with the default `backgroundRequest` | **Fixed:** asserted in `::test_another_refusal_is_sent_once_more_and_not_remembered` |
+
+What remains: a chat that asks for another model in the moment between that check and the retry reaching LM Studio can still meet it; the swap then ends the retry as it would any background request.

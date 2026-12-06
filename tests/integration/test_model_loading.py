@@ -72,6 +72,9 @@ class FakeLMStudio:
         self.hold_only: str | None = None  # hold only requests whose text contains this
         # 400 for a chat request that sets this field to this value
         self.refuse_field: tuple[str, Any] | None = None
+        # As LM Studio: unloading a model ends its running requests with a 400, a chat for
+        # an unloaded model loads it on demand (small context), and a load takes a moment.
+        self.like_lm_studio = False
 
     def used(self) -> float:
         return sum(SIZES_GB[key] * len(found) for key, found in self.instances.items())
@@ -85,6 +88,8 @@ class FakeLMStudio:
             self.calls.append(("list", ""))
             return httpx.Response(200, json={"models": self._listing()})
         if path == "/api/v1/models/load":
+            if self.like_lm_studio:
+                await asyncio.sleep(0.05)
             return self._load(body["model"], body.get("context_length", 4096))
         if path == "/api/v1/models/unload":
             return self._unload(body["instance_id"])
@@ -126,6 +131,8 @@ class FakeLMStudio:
             if any(i == iid for i, _ in found):
                 if self.answering.get(key):
                     self.unloaded_while_answering.append(iid)
+                    if self.like_lm_studio and self.hold is not None:
+                        self.hold.set()
                 self.instances[key] = [(i, c) for i, c in found if i != iid]
                 return httpx.Response(200, json={"instance_id": iid})
         return httpx.Response(404, json={"error": {"type": "model_not_found"}})
@@ -140,6 +147,9 @@ class FakeLMStudio:
         ):
             message = f"Unsupported value for '{self.refuse_field[0]}'"
             return httpx.Response(400, json={"error": {"message": message}})
+        fits = self.used() + SIZES_GB.get(model, 0) <= CAPACITY_GB
+        if self.like_lm_studio and not self.instances.get(model) and fits:
+            self.instances[model] = [(model, 4096)]  # loaded on demand
         if not self.instances.get(model):
             return httpx.Response(400, json={"error": f"{model} is not loaded"})
         self.answering[model] = self.answering.get(model, 0) + 1
@@ -148,6 +158,8 @@ class FakeLMStudio:
                 await self.hold.wait()
         finally:
             self.answering[model] -= 1
+        if self.like_lm_studio and not self.instances.get(model):
+            return httpx.Response(400, json={"error": "Model unloaded."})
         if body.get("stream"):
             return httpx.Response(
                 200, content=TEXT_SSE.encode(), headers={"content-type": "text/event-stream"}
@@ -664,6 +676,7 @@ async def test_another_refusal_is_sent_once_more_and_not_remembered(
         first = await _chat(client, "loaded")  # MAIN is not loaded: 400 both times
         second = await _chat(client, "loaded")
     assert (first.status_code, second.status_code) == (400, 400)
+    assert fake.calls == []  # loading off: LM Studio's native API is never asked
     assert "is not loaded" in first.json()["error"]["message"]
     assert [b.get("reasoning_effort") for b in fake.chat_bodies] == ["none", None] * 2
     errors = _lines(log_stream, "upstream_error")
@@ -684,8 +697,40 @@ async def test_a_refusal_never_sends_a_background_request_to_the_cloud(
     """With the cloud allowed, a background request LM Studio refuses twice is answered with
     the local error: the retry without the fields is the only second chance."""
     fake = FakeLMStudio({SECOND: CONTEXT})
-    cloud = FakeCloud()
-    async with _client(tmp_path, fake, {"manageLoading": False}, cloud=cloud) as client:
+    # An approver that would say yes: only the routing keeps this off the cloud.
+    cloud, approver = FakeCloud(), Approver(True)
+    local = {"manageLoading": False}
+    async with _client(tmp_path, fake, local, cloud=cloud, approver=approver) as client:
         response = await _chat(client, "loaded")
     assert response.status_code == 400
-    assert cloud.requests == []
+    assert cloud.requests == [] and approver.asked == []
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_title_ended_by_a_switch_is_not_sent_again(
+    tmp_path: Path, log_stream: io.StringIO, stream: bool
+) -> None:
+    """Security review of 7d01365..3743eb8, finding 1: switching models ends the running
+    title request with a 400, which looked like a refused field. Sending it again made
+    LM Studio load the old model back on demand while the proxy loaded the new one, so
+    the user's own chat failed (and, with the cloud allowed, would have escalated)."""
+    fake = FakeLMStudio({MAIN: CONTEXT})
+    fake.like_lm_studio = True
+    fake.hold, fake.hold_only = asyncio.Event(), "Generate a title"
+    async with _client(tmp_path, fake) as client:
+        assert (await _chat(client, "local")).status_code == 200
+        title = asyncio.create_task(_chat(client, "loaded", text="Generate a title", stream=stream))
+        while not fake.answering.get(MAIN):
+            await asyncio.sleep(0.01)
+        switched = await asyncio.wait_for(_chat(client, "local2", stream=stream), timeout=5)
+        ended = await title
+        assert switched.status_code == 200 and "OK" in switched.text
+        assert fake.loaded() == {SECOND: [(SECOND, CONTEXT)]}  # MAIN was not loaded back
+        assert ended.status_code == 400  # the title just ends, as before M11
+        assert fake.chats == [MAIN, MAIN, SECOND]  # the title was sent once
+        # Not remembered as a refusal: back on MAIN, titles still ask for no thinking.
+        fake.hold = None
+        assert (await _chat(client, "local")).status_code == 200
+        assert (await _chat(client, "loaded", text="Generate a title")).status_code == 200
+    titles = [line for line in log_stream.getvalue().splitlines() if "followed=true" in line]
+    assert "background_fields=set" in titles[-1]

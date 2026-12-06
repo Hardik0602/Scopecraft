@@ -464,6 +464,12 @@ def create_app(
             """The request to send again when the model refused the background fields."""
             if plain is None or not refused_fields(exc):
                 return None
+            # The user's chat moved to another model: this 400 is the swap unloading ours,
+            # not a refused field. Asking again would make LM Studio load it back on
+            # demand, and the chat's own model would no longer fit (security review of
+            # 7d01365..3743eb8, finding 1).
+            if local_models.wanted() not in (None, retry_model):
+                return None
             meta["background_fields"] = "dropped"
             return plain
 
