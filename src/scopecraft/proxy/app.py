@@ -182,7 +182,7 @@ def create_app(
     that passes a `transport` (a fake LM Studio for chat requests) gets model loading
     turned off unless it passes its own `local_models` manager.
     `front_ends` is called once at start-up, on the event loop, to register the
-    approval front end (`proxy start` passes the terminal or web one).
+    approval front end (`proxy start` passes the terminal one, the only one since M12).
     """
     local_client = LocalClient(config.local, transport=transport)
     if local_models is None:  # loads and swaps local models (M10b)
