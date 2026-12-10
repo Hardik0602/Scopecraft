@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -47,18 +48,36 @@ class SetupError(Exception):
 
 @dataclass(frozen=True)
 class ModelChoice:
-    """The three model ids the user picked. `second` None means no second local model."""
+    """The models the user picked. `second` None means no second local model; `cloud`
+    None means no cloud model (everything stays local).
+
+    `cloud_url` is a change to the cloud provider's API address: None keeps the one in
+    the file (it is never read back here: only the cloud client reads it), "" removes
+    it, anything else replaces it and names the provider after its host.
+    """
 
     main: str
     second: str | None
-    cloud: str
+    cloud: str | None
+    cloud_url: str | None = None
 
     def changes(self) -> list[Change]:
-        return [
+        changes = [
             Change("local", "model", self.main),
             Change("local", "secondModel", self.second, after="model"),
-            Change("cloud", "model", self.cloud),
         ]
+        if self.cloud_url is not None:
+            host = urlsplit(self.cloud_url).hostname or "" if self.cloud_url else ""
+            changes += [
+                Change("cloud", "provider", host, after="enabled"),
+                Change("cloud", "baseUrl", self.cloud_url, after="provider"),
+            ]
+        changes.append(Change("cloud", "model", self.cloud or "", after="baseUrl"))
+        return changes
+
+    def same_models(self, other: ModelChoice) -> bool:
+        """The same three model ids (the running proxy does not report its address)."""
+        return (self.main, self.second, self.cloud) == (other.main, other.second, other.cloud)
 
 
 def template_text(name: str) -> str:
@@ -107,7 +126,7 @@ def create_global_config(release: str, models: ModelChoice) -> SetupResult:
     except (ConfigEditError, ConfigError) as exc:
         detail = exc.format() if isinstance(exc, ConfigError) else str(exc)
         raise SetupError(f"the settings are not valid, nothing written:\n{detail}") from None
-    if (config.local.model, config.local.second_model, config.cloud.model) != (
+    if (config.local.model, config.local.second_model, config.cloud.model or None) != (
         models.main,
         models.second,
         models.cloud,
@@ -208,9 +227,9 @@ def running_models(
         return None
     local = data.get("localModels")
     cloud = data.get("models")
-    if not isinstance(local, dict) or not isinstance(cloud, list) or not cloud:
+    if not isinstance(local, dict) or not isinstance(cloud, list):
         return None
     main, second = local.get("main"), local.get("second")
     if not isinstance(main, str) or not (second is None or isinstance(second, str)):
         return None
-    return ModelChoice(main=main, second=second, cloud=str(cloud[0]))
+    return ModelChoice(main=main, second=second, cloud=str(cloud[0]) if cloud else None)

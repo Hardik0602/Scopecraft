@@ -237,7 +237,9 @@ class LocalConfig(ConfigModel):
     # machine unless the user explicitly says otherwise.
     allow_non_loopback: bool = False
     # The id LM Studio's server lists for the model (`GET /v1/models`), not its file name.
-    model: str = Field(default="google/gemma-4-26b-a4b-qat", min_length=1)
+    # No model is built in: `scopecraft setup` asks the user to pick one LM Studio
+    # serves, and the proxy, doctor and `init` refuse to work until one is set.
+    model: str = ""
     # An optional second local model the user can pick per chat in OpenCode (the
     # `local2` model in opencode.json); same server and context limit.
     second_model: str | None = Field(default=None, min_length=1)
@@ -290,6 +292,8 @@ class LocalConfig(ConfigModel):
     def _second_differs(self) -> LocalConfig:
         if self.second_model is not None and self.second_model == self.model:
             raise ValueError("local.secondModel must differ from local.model")
+        if self.second_model is not None and not self.model:
+            raise ValueError("local.secondModel needs local.model to be set first")
         return self
 
     @model_validator(mode="after")
@@ -341,13 +345,17 @@ def split_listen(value: str) -> tuple[str, int]:
 
 class CloudConfig(ConfigModel):
     enabled: bool = True
-    provider: str = Field(default="groq", min_length=1)
-    base_url: str = "https://api.groq.com/openai/v1"
-    model: str = Field(default="openai/gpt-oss-120b", min_length=1)
+    # No provider is built in: the user brings their own OpenAI-compatible API and key.
+    # Until `model` is set (which needs `base_url`), the cloud route is blocked
+    # (`cloud_not_configured`) and everything stays local. Only the cloud client reads
+    # `base_url` (tests/unit/test_cloud_egress.py), so "set up" is judged by `model`.
+    provider: str = ""  # a label for messages only; `scopecraft setup` puts the API's host
+    base_url: str = ""
+    model: str = ""
     fallback_models: list[str] = Field(default_factory=list)
+    # Provider limits. The defaults are deliberately low; set them to your plan's limits.
+    # A request estimated above a token limit is refused before approval.
     max_requests_per_minute: int = Field(default=25, ge=1)
-    # Provider token limits (Groq free plan: 8,000 a minute, 200,000 a day).
-    # A request estimated above either is refused before approval.
     max_tokens_per_minute: int = Field(default=8000, ge=1)
     max_tokens_per_day: int = Field(default=200000, ge=1)
     # The prompt estimate (characters / 4) is multiplied by this before the limits
@@ -358,11 +366,11 @@ class CloudConfig(ConfigModel):
     request_timeout_seconds: int = Field(default=120, ge=1, le=3600)
     # Longest `Retry-After` the proxy honours before its single retry; longer waits fail.
     max_retry_wait_seconds: int = Field(default=30, ge=0, le=600)
-    api_key_env: str = "GROQ_API_KEY"
+    api_key_env: str = "SCOPECRAFT_CLOUD_API_KEY"
     # macOS Keychain service the proxy reads the key from at start: the key then
     # never sits in a process environment, which other programs of the user can read.
     # "" turns it off; the proxy then uses the variable named by api_key_env (weaker).
-    api_key_keychain_service: str = "groq"
+    api_key_keychain_service: str = "scopecraft-cloud"
     require_approval: bool = True
     approval_mode: ApprovalMode = "terminal"
     approval_timeout_seconds: int = Field(default=120, gt=0)
@@ -375,7 +383,18 @@ class CloudConfig(ConfigModel):
     @field_validator("base_url")
     @classmethod
     def _base_url(cls, value: str) -> str:
+        if not value:
+            return value  # no provider set up yet
         return _check_http_url(value, require_https=True)
+
+    @field_validator("model")
+    @classmethod
+    def _model_needs_address(cls, value: str, info: ValidationInfo) -> str:
+        if value and not info.data.get("base_url"):
+            raise ValueError(
+                "cloud.model needs cloud.baseUrl, your provider's API address (https://...)"
+            )
+        return value
 
     @field_validator("approval_mode", mode="before")
     @classmethod
@@ -393,7 +412,7 @@ class CloudConfig(ConfigModel):
         if not _ENV_NAME_RE.match(value):
             raise ValueError(
                 "must be the NAME of an environment variable (letters, digits, '_'), "
-                "e.g. GROQ_API_KEY; never the key itself"
+                "e.g. SCOPECRAFT_CLOUD_API_KEY; never the key itself"
             )
         return value
 
@@ -403,7 +422,8 @@ class CloudConfig(ConfigModel):
         if value and not _KEYCHAIN_SERVICE_RE.match(value):
             raise ValueError(
                 "must be a Keychain service NAME (letters, digits, '.', '_', '-'; at most 64), "
-                'e.g. groq, or "" to read the key from cloud.apiKeyEnv; never the key itself'
+                'e.g. scopecraft-cloud, or "" to read the key from cloud.apiKeyEnv; '
+                "never the key itself"
             )
         return value
 
@@ -443,11 +463,26 @@ class CloudConfig(ConfigModel):
             raise ValueError("cloud.fallbackModels must not repeat cloud.model")
         if self.max_tokens_per_day < self.max_tokens_per_minute:
             raise ValueError("cloud.maxTokensPerDay must not be below cloud.maxTokensPerMinute")
+        if self.fallback_models and not self.model:
+            raise ValueError("cloud.fallbackModels needs cloud.model to be set first")
         return self
 
     @property
+    def configured(self) -> bool:
+        """True once the user has set up a provider: a model (which needs an address)."""
+        return bool(self.model)
+
+    @property
+    def provider_label(self) -> str:
+        """How messages name the provider: `provider`, else a generic name."""
+        return self.provider or "the cloud provider"
+
+    @property
     def models(self) -> tuple[str, ...]:
-        """`model` followed by `fallbackModels`, in the order the proxy tries them."""
+        """`model` followed by `fallbackModels`, in the order the proxy tries them;
+        empty while no provider is set up."""
+        if not self.configured:
+            return ()
         return (self.model, *self.fallback_models)
 
 

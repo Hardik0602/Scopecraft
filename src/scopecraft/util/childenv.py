@@ -27,7 +27,7 @@ PROJECT_GIT_OPTIONS: tuple[str, ...] = ("-c", "core.fsmonitor=false")
 
 #: Hidden from the start, before any config is loaded: the default of `cloud.apiKeyEnv`
 #: (config/models.py; a test keeps them equal). The loader adds the configured name.
-DEFAULT_KEY_VARIABLE = "GROQ_API_KEY"
+DEFAULT_KEY_VARIABLE = "SCOPECRAFT_CLOUD_API_KEY"
 
 _hidden: set[str] = {DEFAULT_KEY_VARIABLE}
 

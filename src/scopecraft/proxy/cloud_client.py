@@ -1,4 +1,4 @@
-"""Generic OpenAI-compatible cloud client (Groq by default).
+"""Generic OpenAI-compatible cloud client for the provider the user sets up.
 
 Only the proxy uses this client, and only with a payload that has already been
 redacted, passed the second secrets scan and been approved (`proxy/cloud.py`).
@@ -6,9 +6,9 @@ It knows nothing about content: it sends a dict and returns dicts.
 
 What it does on top of a plain POST:
 
-* sends `User-Agent: scopecraft/<version>` (Cloudflare in front of Groq rejects
-  Python's default agent with 403 "error code: 1010") and the key from the
-  environment variable named by `cloud.apiKeyEnv` as a bearer token;
+* sends `User-Agent: scopecraft/<version>` (a Cloudflare firewall in front of an
+  API can reject Python's default agent with 403 "error code: 1010") and the key
+  as a bearer token;
 * sets `model` to each allowed cloud model in turn;
 * reserves every send with the limiter (`proxy/limits.py`), so a retry and a
   fallback model count against the limits too;
@@ -23,7 +23,7 @@ What it does on top of a plain POST:
   reported as such, never as a key or model problem) and a network failure;
 * passes on only the fields the OpenAI chat format defines (plus the
   `reasoning` / `reasoning_content` fields, which are restored but never
-  logged); provider extras such as `x_groq` are dropped.
+  logged); provider extras (`x_...` fields) are dropped.
 
 The key is never put in an error message, a log line or a reply.
 """
@@ -58,7 +58,7 @@ T = TypeVar("T")
 #: (jittered up to +50%, never more than `cloud.maxRetryWaitSeconds`).
 RETRY_BACKOFF_SECONDS = 2.0
 
-#: The body Cloudflare returns when it blocks a client signature (seen with Groq).
+#: The body a Cloudflare firewall returns when it blocks a client signature.
 CLOUDFLARE_BLOCK = "error code: 1010"
 
 #: Statuses after which the same model is retried once.
@@ -75,7 +75,7 @@ _MESSAGE_FIELDS = frozenset(
 )
 
 
-#: Account and request ids in provider error messages (Groq's 413 names the user's
+#: Account and request ids in provider error messages (a 413 can name the user's
 #: organization, `org_01...`): hidden before the message reaches the agent.
 _PROVIDER_ID_RE = re.compile(
     r"\b(?P<kind>org|organization|proj|project|user|acct|account|req|request)_"
@@ -269,7 +269,13 @@ def standard_fields(event: dict[str, Any]) -> dict[str, Any]:
 
 def total_tokens(event: dict[str, Any]) -> int | None:
     """The provider's token count for a reply or final stream chunk, if it sent one."""
-    for usage in (event.get("usage"), (event.get("x_groq") or {}).get("usage")):
+    # Some providers put the usage in an extension object (`x_<provider>`) instead.
+    extensions = [
+        value.get("usage")
+        for name, value in event.items()
+        if name.startswith("x_") and isinstance(value, dict)
+    ]
+    for usage in (event.get("usage"), *extensions):
         if isinstance(usage, dict):
             value = usage.get("total_tokens")
             if isinstance(value, int) and not isinstance(value, bool):
@@ -467,13 +473,13 @@ class CloudClient:
         if isinstance(exc, httpx.TimeoutException):
             return UpstreamError(
                 "timeout",
-                f"the cloud provider ({self.cloud.provider}) did not answer within "
+                f"the cloud provider ({self.cloud.provider_label}) did not answer within "
                 f"{self.cloud.request_timeout_seconds} s (cloud.requestTimeoutSeconds)",
                 status=504,
             )
         return UpstreamError(
             "unreachable",
-            f"the cloud provider ({self.cloud.provider}) is not reachable "
+            f"the cloud provider ({self.cloud.provider_label}) is not reachable "
             f"({exc.__class__.__name__}); check the network",
             status=502,
         )
@@ -486,7 +492,7 @@ class CloudClient:
         if code == 403 and CLOUDFLARE_BLOCK in response.text:
             return UpstreamError(
                 "cloud_client_blocked",
-                f"the cloud provider's firewall (Cloudflare) blocked the proxy's client "
+                f"the cloud provider's firewall blocked the proxy's client "
                 f"signature (HTTP 403, {CLOUDFLARE_BLOCK}); this is not a key or model problem",
                 status=502,
                 upstream_status=code,
@@ -499,7 +505,7 @@ class CloudClient:
                 upstream_status=code,
             )
         if code == 413:
-            # Groq: "Request too large ... on tokens per minute". Every
+            # e.g. "Request too large ... on tokens per minute". Every
             # fallback model has the same plan limit, so none is tried.
             return UpstreamError(
                 "cloud_too_large",

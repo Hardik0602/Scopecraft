@@ -54,7 +54,7 @@ _Q = r"""['"]"""  # an opening or closing quote
 
 # Known API key and credential shapes. A match anywhere in a value marks it as a key.
 CREDENTIAL_SHAPES: tuple[SecretPattern, ...] = (
-    SecretPattern("Groq API key", re.compile(r"gsk_[A-Za-z0-9]{20,}")),
+    SecretPattern("API key (gsk_ prefix)", re.compile(r"gsk_[A-Za-z0-9]{20,}")),
     SecretPattern("NVIDIA API key", re.compile(r"nvapi-[A-Za-z0-9_-]{20,}")),
     SecretPattern("OpenAI-style API key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}")),
     SecretPattern("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}")),
@@ -302,7 +302,7 @@ def _is_hex_or_lower_secret(token: str) -> bool:
 def _spans(text: str, *, include_detect_only: bool) -> list[SecretSpan]:
     """Named shapes first; a generic token is added only where no named shape matched.
 
-    So `GROQ_API_KEY=gsk_...` replaces the key and keeps the variable name, instead
+    So `CLOUD_API_KEY=gsk_...` replaces the key and keeps the variable name, instead
     of the generic rule swallowing the whole line.
     """
     specific = _non_overlapping(_specific_spans(text, include_detect_only=include_detect_only))

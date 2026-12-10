@@ -34,7 +34,7 @@ from scopecraft.config.loader import (
     load_global,
     load_project,
 )
-from scopecraft.config.models import GlobalConfig, split_listen
+from scopecraft.config.models import CloudConfig, GlobalConfig, split_listen
 from scopecraft.config.registry import RegistryError, load_registry, stale_entries
 from scopecraft.opencode_config import (
     OPENCODE_FILE_NAME,
@@ -197,6 +197,14 @@ def check_local_server(config: GlobalConfig, http_client: httpx.Client | None = 
     name = "local model server"
     url = config.local.endpoint.rstrip("/") + "/models"
     model = config.local.model
+    if not model:
+        return Check(
+            name,
+            Status.FAIL,
+            "no main local model is set (local.model)",
+            "run `scopecraft models set --main <id>` with an id LM Studio serves "
+            "(docs/setup.md steps 4 and 5)",
+        )
     start_hint = (
         f"start LM Studio's local server at {config.local.endpoint} and load {model} "
         f"with a context length of at least {config.local.max_context_tokens}"
@@ -395,6 +403,18 @@ def _proxy_base(config: GlobalConfig) -> str:
     return f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
 
 
+def _cloud_setup_check(name: str, cloud: CloudConfig) -> Check | None:
+    """SKIP while no provider is set up (everything stays local)."""
+    if cloud.configured:
+        return None
+    return Check(
+        name,
+        Status.SKIP,
+        "no cloud provider set up; everything stays local",
+        "to add one (optional), run `scopecraft models set` (docs/setup.md step 6)",
+    )
+
+
 def check_cloud(config: GlobalConfig, http_client: httpx.Client | None = None) -> Check:
     """Ask the running proxy about the cloud (`GET /cloud/status`).
 
@@ -408,6 +428,8 @@ def check_cloud(config: GlobalConfig, http_client: httpx.Client | None = None) -
     cloud = config.cloud
     if not cloud.enabled:
         return Check(name, Status.SKIP, "cloud.enabled is false")
+    if (unset := _cloud_setup_check(name, cloud)) is not None:
+        return unset
     base = _proxy_base(config)
     headers = {"X-Scopecraft-Token": config.proxy.local_token} if config.proxy.local_token else {}
     client = http_client or new_http_client()
@@ -458,7 +480,7 @@ def check_cloud(config: GlobalConfig, http_client: httpx.Client | None = None) -
         return Check(
             name,
             Status.WARN,
-            f"the proxy could not reach {cloud.provider}: "
+            f"the proxy could not reach {cloud.provider_label}: "
             f"{listing.get('message', listing['error'])}",
             "check the network and cloud.baseUrl",
         )
@@ -467,7 +489,7 @@ def check_cloud(config: GlobalConfig, http_client: httpx.Client | None = None) -
         return Check(
             name,
             Status.FAIL,
-            f"{cloud.provider}'s firewall (Cloudflare) blocked the proxy (HTTP 403, error code "
+            f"{cloud.provider_label}'s firewall blocked the proxy (HTTP 403, error code "
             "1010); this is not a key or model problem",
             "report it: the proxy's User-Agent may need to change",
         )
@@ -475,14 +497,14 @@ def check_cloud(config: GlobalConfig, http_client: httpx.Client | None = None) -
         return Check(
             name,
             Status.FAIL,
-            f"{cloud.provider} rejected the key in {key_label(cloud)} (HTTP 401)",
+            f"{cloud.provider_label} rejected the key in {key_label(cloud)} (HTTP 401)",
             "create a new key at the provider's console and put it in the Keychain",
         )
     if status != 200:
         return Check(
             name,
             Status.WARN,
-            f"{cloud.provider} answered the model list with HTTP {status}",
+            f"{cloud.provider_label} answered the model list with HTTP {status}",
             "try again later; check cloud.baseUrl",
         )
     raw_listed = listing.get("listed")
@@ -492,7 +514,7 @@ def check_cloud(config: GlobalConfig, http_client: httpx.Client | None = None) -
         return Check(
             name,
             Status.FAIL,
-            f"{cloud.provider} does not list {', '.join(missing)}; requests to "
+            f"{cloud.provider_label} does not list {', '.join(missing)}; requests to "
             f"{'it' if len(missing) == 1 else 'them'} would fail (404/410)",
             "check the current model IDs at the provider and fix cloud.model / "
             "cloud.fallbackModels (add a model only after a direct test call works)",
@@ -503,7 +525,8 @@ def check_cloud(config: GlobalConfig, http_client: httpx.Client | None = None) -
     return Check(
         name,
         Status.OK,
-        f"{cloud.provider} lists {', '.join(cloud.models)}; key set in the proxy; {approval}; "
+        f"{cloud.provider_label} lists {', '.join(cloud.models)}; key set in the proxy; "
+        f"{approval}; "
         f"{today}",
     )
 
@@ -516,6 +539,8 @@ def check_cloud_key(config: GlobalConfig) -> Check:
     variable = cloud.api_key_env
     if not cloud.enabled:
         return Check(name, Status.SKIP, "cloud.enabled is false")
+    if not cloud.configured:
+        return Check(name, Status.SKIP, "no cloud provider set up, so no key is needed")
     if cloud.api_key_keychain_service:
         if variable in os.environ:
             return Check(
