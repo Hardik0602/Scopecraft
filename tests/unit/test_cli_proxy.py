@@ -305,30 +305,18 @@ def test_start_with_approval_off_says_so(
     assert "approval OFF (cloud.requireApproval: false)" in result.output
 
 
-def test_web_mode_refuses_a_redirected_stdout(
+def test_web_mode_was_removed(
     config_file: Callable[[str], Path],
     lmstudio: Callable[[bool], None],
     served: list[dict[str, Any]],
 ) -> None:
-    # Security re-review (M6): the web approval code must not land in a file.
-    config_file(f"proxy:\n  listen: 127.0.0.1:{_free_port()}\ncloud:\n  approvalMode: web\n")
-    result = runner.invoke(app, ["proxy", "start"])  # CliRunner output is not a terminal
-    assert result.exit_code == 1
-    assert "approval code must appear only on a terminal" in result.output
-    assert served == []
-
-
-def test_web_mode_starts_on_a_terminal(
-    config_file: Callable[[str], Path],
-    lmstudio: Callable[[bool], None],
-    served: list[dict[str, Any]],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(cli, "_stdout_is_terminal", lambda: True)
+    """M12, D25: a config that still says `approvalMode: web` stops `proxy start` with a
+    message saying what to use; nothing starts."""
     config_file(f"proxy:\n  listen: 127.0.0.1:{_free_port()}\ncloud:\n  approvalMode: web\n")
     result = runner.invoke(app, ["proxy", "start"])
-    assert result.exit_code == 0, result.output
-    assert "approval in the browser" in result.output
+    assert result.exit_code == 1
+    assert "web approval was removed" in result.output and "terminal" in result.output
+    assert served == []
 
 
 def test_terminal_mode_does_not_need_a_terminal_check(

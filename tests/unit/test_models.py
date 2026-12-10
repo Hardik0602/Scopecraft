@@ -97,6 +97,7 @@ def test_approval_mode_and_triggers_are_enums() -> None:
     with pytest.raises(ValidationError) as exc:
         _global({"cloud": {"approvalMode": "email"}})
     assert "cloud.approvalMode" in _error_locs(exc)
+    assert _global({"cloud": {"approvalMode": "terminal"}}).cloud.approval_mode == "terminal"
     with pytest.raises(ValidationError) as exc:
         _global({"cloud": {"triggers": ["user_request", "always"]}})
     assert any(loc.startswith("cloud.triggers") for loc in _error_locs(exc))
@@ -575,3 +576,11 @@ def test_literal_key_in_api_key_keychain_service_is_rejected() -> None:
     with pytest.raises(ValidationError) as exc:
         _global({"cloud": {"apiKeyKeychainService": FAKE_GROQ_KEY}})
     assert FAKE_GROQ_KEY not in str(exc.value)
+
+
+def test_web_approval_was_removed() -> None:
+    """M12, D25: `approvalMode: web` is refused with a message that says what to use."""
+    with pytest.raises(ValidationError) as exc:
+        _global({"cloud": {"approvalMode": "web"}})
+    assert "cloud.approvalMode" in _error_locs(exc)
+    assert "web approval was removed" in str(exc.value) and "terminal" in str(exc.value)

@@ -47,7 +47,6 @@ from scopecraft import __version__
 from scopecraft.config.loader import cloud_models
 from scopecraft.config.models import GlobalConfig, split_listen
 from scopecraft.config.registry import RegistryError, load_registry, resolve_project
-from scopecraft.proxy import approval_web
 from scopecraft.proxy.cloud_client import has_answer
 from scopecraft.proxy.cloud_route import (
     CloudRuntime,
@@ -208,7 +207,7 @@ def create_app(
         if recorded is None:  # not readable now: marked like a new project when it is
             unrecorded.add(known_id)
     runtime.settings.unrecorded_at_start = frozenset(unrecorded)
-    listen_host, listen_port = split_listen(config.proxy.listen)
+    listen_host, _port = split_listen(config.proxy.listen)
     allowed_hosts = _LOOPBACK_HOSTS | {listen_host.lower()}
     token = config.proxy.local_token.encode()
     strip_blocks = config.local.strip_leading_blocks
@@ -298,15 +297,6 @@ def create_app(
             if exc.status_code == 404
             else str(exc.detail),
             "not_found",
-        )
-
-    if config.cloud.approval_mode == "web":
-        # The browser cannot send the token header; the page has its own checks.
-        approval_web.register_routes(
-            app,
-            runtime.approvals,
-            guard=lambda request, endpoint: guard(request, endpoint, need_token=False),
-            origins=approval_web.allowed_origins(listen_port, allowed_hosts),
         )
 
     @app.get("/cloud/status")
@@ -764,8 +754,6 @@ def _endpoint_name(scope: Scope) -> str:
         return "chat"
     if path.endswith("/models"):
         return "models"
-    if path.startswith("/approve"):
-        return "approve"
     return {"/health": "health", "/cloud/status": "cloud_status"}.get(path, "other")
 
 

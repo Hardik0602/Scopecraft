@@ -398,6 +398,14 @@ def test_unknown_path_gets_an_openai_style_404(make_client: MakeClient) -> None:
     assert make_client().get("/docs").status_code == 404
 
 
+def test_the_approval_page_is_gone(make_client: MakeClient) -> None:
+    """M12, D25: web approval was removed; its page and decision endpoint answer 404."""
+    client = make_client()
+    assert client.get("/approve").status_code == 404
+    assert client.get("/approve/some-id").status_code == 404
+    assert client.post("/approve/some-id", data={"decision": "approve"}).status_code == 404
+
+
 # --- guards ----------------------------------------------------------------------------
 
 

@@ -82,7 +82,7 @@ servicenow-assist/
 │   │   ├── index.py                # SQLite FTS5 index: location, full build, incremental docs update (M3)
 │   │   └── search.py               # query the index, de-duplicate, format results for the agent (M3)
 │   ├── proxy/
-│   │   ├── app.py                  # FastAPI app: /p/<projectId>/v1/..., /v1/..., /health, /approve, /cloud/status
+│   │   ├── app.py                  # FastAPI app: /p/<projectId>/v1/..., /v1/..., /health, /cloud/status
 │   │   ├── router.py               # project identification and routing rules -> local | cloud
 │   │   ├── settings_guard.py       # blocks the cloud when a project's settings got weaker (M9)
 │   │   ├── upstream.py             # local client (streaming), prompt estimate
@@ -94,7 +94,6 @@ servicenow-assist/
 │   │   ├── limits.py               # request and token limits, sliding windows (M6)
 │   │   ├── approval.py             # pending-approval queue and duplicate replay (M6)
 │   │   ├── approval_terminal.py    # terminal approval prompt (M6)
-│   │   └── approval_web.py         # local approval page and macOS notification (M6)
 │   ├── redaction/
 │   │   ├── engine.py               # detect + replace + restore
 │   │   ├── profile.py              # load/validate redaction profile
@@ -259,7 +258,7 @@ cloud:
   apiKeyKeychainService: groq       # macOS Keychain service the proxy reads the key from at start (M9); "" = use apiKeyEnv
   apiKeyEnv: GROQ_API_KEY           # env var NAME, never the key; used only when apiKeyKeychainService is "" (weaker: readable by other programs)
   requireApproval: true             # pause and ask before any cloud send
-  approvalMode: terminal            # terminal | web
+  approvalMode: terminal            # the only value: approve each cloud request with y in the proxy's terminal (web mode was removed in M12, D25)
   approvalTimeoutSeconds: 120       # no answer = deny
   failClosed: true
   triggers: [user_request, local_error, context_overflow, complex_architecture]
@@ -370,7 +369,7 @@ The proxy is one process shared by every project, but `allowCloud`, `isConfident
 
 ### 7.3 Proxy (`scopecraft proxy start`)
 
-* Expose OpenAI-compatible endpoints per project: `POST /p/<projectId>/v1/chat/completions` (streaming and non-streaming) and `GET /p/<projectId>/v1/models`, plus `GET /health`, the approval pages (`/approve`, `/approve/<id>`, web mode only, 7.5) and `GET /cloud/status` (for `scopecraft doctor`: cloud settings, whether the proxy has the key, the provider's model list, usage; never the key or content). The same chat and model endpoints without `/p/<projectId>` are served **local only** (6a).
+* Expose OpenAI-compatible endpoints per project: `POST /p/<projectId>/v1/chat/completions` (streaming and non-streaming) and `GET /p/<projectId>/v1/models`, plus `GET /health` and `GET /cloud/status` (for `scopecraft doctor`: cloud settings, whether the proxy has the key, the provider's model list, usage; never the key or content). The same chat and model endpoints without `/p/<projectId>` are served **local only** (6a).
 * Identify the project for every request as in 6a before any routing decision.
 * Pass through tool/function-calling fields unchanged for local requests; for cloud requests, redact tool call arguments and tool results too.
 * Default route: local (LM Studio). Escalate to cloud per routing rules (7.4) only when effective cloud use is allowed.
@@ -432,7 +431,7 @@ Only add a model to `fallbackModels` after a direct test call succeeds and its a
 2. The proxy stores the redacted payload as a pending approval with an id and a deadline (`approvalTimeoutSeconds`).
 3. It asks the user:
    * `approvalMode: terminal` (default): (after a proxy log line lands below a waiting prompt, the question line is printed again, without the payload and without restarting the type-ahead guard; M9) print the project name and id, the trigger, every model that may receive it, the estimated tokens, the placeholder counts, the project's redaction settings (confidential or not, which profile, counts per list, and any change since the proxy first served the project) and the exact redacted payload in the proxy's terminal, one approval at a time, oldest first; only `y` or `yes` approves. A line typed within 1 s of a prompt appearing is ignored (type-ahead cannot approve the next request), control and format characters in the payload are printed escaped, and closed stdin denies everything.
-   * `approvalMode: web`: serve the payload at `http://127.0.0.1:<port>/approve/<id>` (all waiting: `/approve`) with Approve and Deny buttons, and send a macOS notification naming only the project id and the URL. The proxy's terminal (stdout) shows the URL and a 6-character approval code; the page asks for that code to approve, because any program running as the user can read the page and send any `Origin` but cannot read that terminal (security review M6). Five wrong codes deny the request; Deny needs no code (accepted: another program can only cause a denial). `scopecraft proxy start` refuses web mode when its stdout is not a terminal, so the code never lands in a file; if the code cannot be printed, the request is answered at once as an approval error. Loopback only; a decision also needs an `Origin` naming the proxy itself and the record's own CSRF token; the page has a CSP that allows no scripts and no external resources, cannot be framed, and does not need `proxy.localToken`.
+   * (`approvalMode: web`, a local approval page with a code from the terminal, existed from M6 to M11; removed in M12 because terminal approval was easier to use, D25. `web` is now a config error that says to use `terminal`.)
 4. The original request waits; no keep-alive is sent. Confirmed in M0 (A4): OpenCode and OpenChamber waited 600 s and 150 s on a silent request. With approval on, no error is returned while the user can still answer.
 5. **Approve:** send the redacted payload, restore placeholders in the reply, continue. **Deny, timeout, or any error:** send nothing and return a clear error to the agent.
 
@@ -508,7 +507,7 @@ Rules: never send before an explicit approval when the setting is on; after appr
 | `scopecraft vault reindex [--release R]` | Rebuild the search index from files on disk, including `custom/` (7.2) |
 | `scopecraft vault search "<q>" [-k N] [--release R]` | Query the index; prints exactly what `search_vault` returns (7.2) |
 | `scopecraft mcp serve [--project-dir DIR]` | Run the `search_vault` MCP server on stdin/stdout; OpenCode starts it (7.2, 7.9) |
-| `scopecraft proxy start [--allow-non-loopback]` | Run the proxy in the foreground until Ctrl-C; prints the listen address, the project URL format and a cloud line (provider, models, where the key came from (the Keychain item, or `cloud.apiKeyEnv` with a warning), never its value, and the approval mode); with `cloud.apiKeyKeychainService` set it reads the key from the Keychain first (macOS asks the user) and warns if the key variable is also set in its terminal, warns if LM Studio does not serve `local.model`, and exits with a clear error if the port is taken. In terminal mode it asks for cloud approvals in this terminal; in web mode it refuses to start when its stdout is redirected, because the approval code is printed there (7.3, 7.5) |
+| `scopecraft proxy start [--allow-non-loopback]` | Run the proxy in the foreground until Ctrl-C; prints the listen address, the project URL format and a cloud line (provider, models, where the key came from (the Keychain item, or `cloud.apiKeyEnv` with a warning), never its value, and whether approval is on); with `cloud.apiKeyKeychainService` set it reads the key from the Keychain first (macOS asks the user) and warns if the key variable is also set in its terminal, warns if LM Studio does not serve `local.model`, and exits with a clear error if the port is taken. It asks for cloud approvals in this terminal (7.3, 7.5) |
 | `scopecraft state add --type T --summary S [--details D] [--artifact A]... [--status open\|done\|blocked] [--supersedes ID] [--project-dir DIR]` | Append a state entry and regenerate the mind map (7.7); prints the new id. If the map cannot be written, the entry is kept and the command exits 1 naming `scopecraft mindmap update` |
 | `scopecraft mindmap update [--project-dir DIR]` | Regenerate the Obsidian Canvas mind map from the state file |
 | `scopecraft redact-preview <file> [--project-dir DIR]` | Show what would be sent to the cloud for a file, using the project's profile and map; changes nothing (7.6) |
@@ -570,7 +569,7 @@ Work one milestone at a time. Stop for the user's review at the end of each.
 * **Done when:** the seeded-leak corpus (synthetic scripts containing known custom names, hosts and fake secrets) produces zero leaks in the outbound payload; round-trip restore is exact; chunk-boundary tests pass; every error path blocks.
 
 **M6: Routing, cloud fallback and approval**
-* Rules in 7.4, generic OpenAI-compatible cloud client with the Groq settings in 7.4a (rate limiter, token limits per Q8, 429 backoff with `Retry-After`, own `User-Agent`, model fallback on 403/404/410/5xx when a fallback model is configured, single retry then a clear error when it is not), approval flow in 7.5 (terminal and web modes, timeout = deny), project opt-out, clear errors.
+* Rules in 7.4, generic OpenAI-compatible cloud client with the Groq settings in 7.4a (rate limiter, token limits per Q8, 429 backoff with `Retry-After`, own `User-Agent`, model fallback on 403/404/410/5xx when a fallback model is configured, single retry then a clear error when it is not), approval flow in 7.5 (terminal and web modes, timeout = deny; web mode removed in M12, D25), project opt-out, clear errors.
 * **Done when:** each trigger is tested; content triggers read only the latest user message (a test with `/cloud` or a keyword in history but not in the latest message stays local); `allowCloud: false` and an unidentified project can never reach the cloud (tests assert no outbound call); a mocked 429, 403 and timeout each trigger the documented backoff or fallback without leaking content; the limiter never exceeds `maxRequestsPerMinute`; approval denial and timeout send nothing; with approval on, no cloud request is made before approval; a real OpenCode session survives an approval pause (or the documented retry path works).
 
 **M7: Project state and mind map**
@@ -593,7 +592,7 @@ Work one milestone at a time. Stop for the user's review at the end of each.
 - [ ] With approval on, nothing is sent before explicit approval; denial and timeout send nothing.
 - [ ] Routing content triggers read only the latest user message.
 - [ ] Redaction covers tool calls, tool results, history and attachments.
-- [ ] Proxy and approval page bind to loopback only by default and load no external resources.
+- [ ] The proxy binds to loopback only by default and loads no external resources.
 - [ ] No secrets in config, logs, state, the vault or git history; mapping file is `0600`; redaction profiles live outside the repo.
 - [ ] Logs hold metadata only; approval payloads exist only in memory.
 - [ ] Vault sync cannot write or delete outside its release folder, and never touches `custom/`, `projects/`, `.obsidian/` or `mindmap.outputDir`.

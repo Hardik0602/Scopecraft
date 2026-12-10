@@ -61,7 +61,7 @@ cloud:
   apiKeyEnv: GROQ_API_KEY     # NAME of the environment variable used when apiKeyKeychainService is "", never the key itself.
                               # Never export it in your shell profile; on a Mac, leave it unset.
   requireApproval: true       # pause and ask before any cloud send
-  approvalMode: terminal      # terminal | web
+  approvalMode: terminal      # approve each cloud request with y in the proxy's window (the only mode; web was removed, D25)
   approvalTimeoutSeconds: 120 # no answer = deny
   failClosed: true            # must stay true; any redaction, policy or approval error blocks the cloud call
   triggers: [user_request, local_error, context_overflow, complex_architecture]

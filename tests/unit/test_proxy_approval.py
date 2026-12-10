@@ -143,14 +143,14 @@ async def test_decide_unknown_or_twice() -> None:
     assert outcome == "denied"
 
 
-async def test_ids_and_tokens_are_unguessable_and_distinct() -> None:
+async def test_ids_are_unguessable_and_distinct() -> None:
+    # (The page token this test also checked went with web approval, M12, D25.)
     queue, rec = _queue(timeout=0.01)
     for _ in range(20):
         await queue.ask(_info())
     ids = {p.id for p in rec.new}
-    tokens = {p.csrf for p in rec.new}
-    assert len(ids) == len(tokens) == 20
-    assert all(len(i) >= 20 for i in ids) and not ids & tokens
+    assert len(ids) == 20
+    assert all(len(i) >= 20 for i in ids)
 
 
 async def test_pending_order_and_lookup() -> None:

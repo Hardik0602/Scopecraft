@@ -203,7 +203,7 @@ def test_describe_escapes_the_payload() -> None:
     loop = asyncio.new_event_loop()
     try:
         info = _info(payload={"messages": [{"role": "tool", "content": "x\u009b2J fake prompt"}]})
-        pending = PendingApproval("id", "csrf", info, 0.0, 10.0, loop.create_future())
+        pending = PendingApproval("id", info, 0.0, 10.0, loop.create_future())
         text = describe(pending, 10, 0)
     finally:
         loop.close()
@@ -222,9 +222,7 @@ def test_describe_shows_the_redaction_settings() -> None:
     loop = asyncio.new_event_loop()
     try:
         future = loop.create_future()
-        text = describe(
-            PendingApproval("id", "csrf", _info(settings=settings), 0, 60, future), 60, 0
-        )
+        text = describe(PendingApproval("id", _info(settings=settings), 0, 60, future), 60, 0)
     finally:
         loop.close()
     head = text.split("-" * 72)[0]

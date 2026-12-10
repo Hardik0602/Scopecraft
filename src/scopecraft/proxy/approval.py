@@ -2,8 +2,9 @@
 
 The proxy runs in its own process, so approval cannot appear in the agent's chat.
 A cloud request that has been redacted and passed the second secrets pass waits
-here until the user approves or denies it out of band (terminal or web page;
-the front-ends are added by `ApprovalQueue.add_front_end`).
+here until the user approves or denies it out of band, in the proxy's terminal
+(the front end is added by `ApprovalQueue.add_front_end`; the web page was removed
+in M12, D25).
 
 Rules this module enforces:
 
@@ -37,16 +38,6 @@ from typing import Any, Literal
 
 Outcome = Literal["approved", "denied", "timeout", "error", "skipped_by_config"]
 
-#: Letters and digits for the approval code, without look-alikes (0/O, 1/I/L).
-APPROVAL_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
-#: Length of the approval code the web page asks for (31**6, about 887 million codes).
-APPROVAL_CODE_LENGTH = 6
-
-
-def new_approval_code() -> str:
-    """A random code shown only in the proxy's terminal (web mode, security review M6)."""
-    return "".join(secrets.choice(APPROVAL_CODE_ALPHABET) for _ in range(APPROVAL_CODE_LENGTH))
-
 
 @dataclass
 class ApprovalInfo:
@@ -66,20 +57,13 @@ class ApprovalInfo:
 
 @dataclass
 class PendingApproval:
-    """One request waiting for the user. `id`, `csrf` and `code` are unguessable.
-
-    `code` is printed only in the proxy's terminal; the web page needs it to
-    approve, so a local program that can read the page cannot approve on its own.
-    """
+    """One request waiting for the user. `id` is unguessable."""
 
     id: str
-    csrf: str
     info: ApprovalInfo
     created: float
     deadline: float
     _future: asyncio.Future[bool] = field(repr=False)
-    code: str = field(default_factory=new_approval_code, repr=False)
-    wrong_codes: int = 0
 
     @property
     def decided(self) -> bool:
@@ -143,7 +127,6 @@ class ApprovalQueue:
         now = self._clock()
         pending = PendingApproval(
             id=secrets.token_urlsafe(16),
-            csrf=secrets.token_urlsafe(24),
             info=info,
             created=now,
             deadline=now + self.timeout_seconds,

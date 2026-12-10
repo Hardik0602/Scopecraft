@@ -135,7 +135,7 @@ VOCABULARY: Mapping[str, frozenset[str]] = {
             "cloud_too_large",
         }
     ),
-    "endpoint": frozenset({"chat", "models", "health", "approve", "cloud_status", "other"}),
+    "endpoint": frozenset({"chat", "models", "health", "cloud_status", "other"}),
 }
 
 _INT_FIELDS = frozenset(

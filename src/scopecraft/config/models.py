@@ -34,7 +34,9 @@ from scopecraft.redaction.secrets import GENERIC_KIND, credential_kind, looks_li
 ALLOW_NON_LOOPBACK = "allow_non_loopback"
 
 Trigger = Literal["user_request", "local_error", "context_overflow", "complex_architecture"]
-ApprovalMode = Literal["terminal", "web"]
+# Only the terminal is left: web approval was removed in M12 (D25). The key stays so
+# existing config files, which all say `approvalMode: terminal`, keep loading.
+ApprovalMode = Literal["terminal"]
 ALL_TRIGGERS: tuple[Trigger, ...] = get_args(Trigger)
 
 # Release names and similar identifiers become folder names, so keep them tame.
@@ -374,6 +376,16 @@ class CloudConfig(ConfigModel):
     @classmethod
     def _base_url(cls, value: str) -> str:
         return _check_http_url(value, require_https=True)
+
+    @field_validator("approval_mode", mode="before")
+    @classmethod
+    def _approval_mode(cls, value: Any) -> Any:
+        if value == "web":
+            raise ValueError(
+                "web approval was removed (D25); use terminal: approve each cloud request "
+                "with y in the proxy's window"
+            )
+        return value
 
     @field_validator("api_key_env")
     @classmethod

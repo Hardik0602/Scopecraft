@@ -43,7 +43,6 @@ from scopecraft.project_init import (
 )
 from scopecraft.proxy.app import TOKEN_HEADER, ProxyStartError, bind_socket, create_app, serve
 from scopecraft.proxy.approval_terminal import TerminalApprover
-from scopecraft.proxy.approval_web import WebApprover
 from scopecraft.proxy.cloud_client import LoadedKey, forget_key, key_label, load_key
 from scopecraft.proxy.cloud_route import CloudRuntime
 from scopecraft.redaction.engine import RedactionBlocked, preview_text
@@ -948,14 +947,6 @@ def _url_host(host: str) -> str:
     return f"[{host}]" if ":" in host else host
 
 
-def _stdout_is_terminal() -> bool:
-    """True if stdout is a terminal (the web approval code is printed there)."""
-    try:
-        return sys.stdout.isatty()
-    except (AttributeError, ValueError):
-        return False
-
-
 def _cloud_summary(config: GlobalConfig, loaded: LoadedKey) -> str:
     """One line on what the cloud route will do (never the key, only where it came from)."""
     cloud = config.cloud
@@ -966,22 +957,19 @@ def _cloud_summary(config: GlobalConfig, loaded: LoadedKey) -> str:
         "environment": f"key from {key_label(cloud)} (readable by other programs)",
     }.get(loaded.source, f"NO key in {key_label(cloud)}: cloud requests will be refused")
     approval = (
-        f"approval in the {'terminal' if cloud.approval_mode == 'terminal' else 'browser'} "
-        f"({cloud.approval_timeout_seconds} s, no answer = deny)"
+        f"approval in the terminal ({cloud.approval_timeout_seconds} s, no answer = deny)"
         if cloud.require_approval
         else "approval OFF (cloud.requireApproval: false)"
     )
     return f"{cloud.provider} {', '.join(cloud.models)}; {key}; {approval}"
 
 
-def _approval_front_end(config: GlobalConfig, base: str) -> Callable[[CloudRuntime], None]:
-    """Register the terminal or web approval front end when the proxy starts."""
+def _approval_front_end() -> Callable[[CloudRuntime], None]:
+    """Register the terminal approval front end when the proxy starts (the only one
+    since M12; web approval was removed, D25)."""
 
     def start(runtime: CloudRuntime) -> None:
-        if config.cloud.approval_mode == "terminal":
-            TerminalApprover(runtime.approvals).start(asyncio.get_running_loop())
-        else:
-            WebApprover(runtime.approvals, base_url=base).start()
+        TerminalApprover(runtime.approvals).start(asyncio.get_running_loop())
 
     return start
 
@@ -1005,24 +993,7 @@ def proxy_start(
         raise typer.Exit(code=1) from None
     host, port = split_listen(config.proxy.listen)
     base = f"http://{_url_host(host)}:{port}"
-
     cloud = config.cloud
-    if (
-        cloud.enabled
-        and cloud.require_approval
-        and cloud.approval_mode == "web"
-        and not _stdout_is_terminal()
-    ):
-        # The web page needs the approval code printed here; in a file, any program
-        # running as this user could read it and approve (security review M6).
-        typer.echo(
-            "error: cloud.approvalMode is web, but this command's output is redirected; the "
-            "approval code must appear only on a terminal. Run `scopecraft proxy start` in a "
-            "terminal without redirecting stdout (stderr, the log, may be redirected), or use "
-            "approvalMode: terminal",
-            err=True,
-        )
-        raise typer.Exit(code=1)
 
     local_checks = [check_local_server(config)]
     if config.local.second_model is not None:
@@ -1091,7 +1062,7 @@ def proxy_start(
         # The key goes from the Keychain straight to the cloud client: never into an
         # environment, which other programs of this user can read (M9, F7).
         runtime = CloudRuntime.build(config, key=loaded.key, read_env_key=False)
-        proxy = create_app(config, cloud=runtime, front_ends=_approval_front_end(config, base))
+        proxy = create_app(config, cloud=runtime, front_ends=_approval_front_end())
         # The cloud client now holds the key; take it out of the environment so no
         # program the proxy starts can inherit it (threat review F1).
         forget_key(cloud)
