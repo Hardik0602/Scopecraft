@@ -1,8 +1,8 @@
-"""`scopecraft mcp serve`: the `search_vault` tool for OpenCode over MCP (guide 7.2).
+"""`scopecraft mcp serve`: the `search_vault` tool for OpenCode over MCP.
 
 The server speaks the Model Context Protocol over stdio: one JSON-RPC 2.0
 message per line on stdin, one reply per line on stdout. This is the transport
-that A5 proved with OpenCode 2.3. It implements only what OpenCode needs:
+OpenCode uses. It implements only what OpenCode needs:
 `initialize`, `ping`, `tools/list`, and `tools/call` for the one tool,
 `search_vault`. Notifications get no reply. Any other method gets a JSON-RPC
 error.

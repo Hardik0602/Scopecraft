@@ -1,4 +1,4 @@
-"""Query the search index and render results for the assistant (guide 7.2).
+"""Query the search index and render results for the assistant.
 
 `search` returns the best notes for a query, each note at most once and each
 repeated section (the docs hold some pages twice under different folders) only

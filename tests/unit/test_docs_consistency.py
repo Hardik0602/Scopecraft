@@ -2,7 +2,8 @@
 
 Scans code spans and fenced code blocks in README.md, docs/setup.md, the tester's
 report form docs/setup-test-report.md, the tester's AI-helper page and prompt
-docs/testing-with-an-ai-helper.md, docs/PROJECT_OVERVIEW.md, templates/AGENTS.md
+docs/testing-with-an-ai-helper.md, CHANGELOG.md, docs/release-checklist.md,
+docs/PROJECT_OVERVIEW.md, templates/AGENTS.md
 and section 7 of docs/EXECUTION_PLAN.md:
 
 * every `scopecraft <command> [<subcommand>]` exists in the Typer app, and every
@@ -35,6 +36,8 @@ DOCS = {
     "docs/setup.md": REPO / "docs" / "setup.md",
     "docs/setup-test-report.md": REPO / "docs" / "setup-test-report.md",
     "docs/testing-with-an-ai-helper.md": REPO / "docs" / "testing-with-an-ai-helper.md",
+    "CHANGELOG.md": REPO / "CHANGELOG.md",
+    "docs/release-checklist.md": REPO / "docs" / "release-checklist.md",
     "docs/PROJECT_OVERVIEW.md": REPO / "docs" / "PROJECT_OVERVIEW.md",
     "templates/AGENTS.md": REPO / "templates" / "AGENTS.md",
     "docs/EXECUTION_PLAN.md §7": REPO / "docs" / "EXECUTION_PLAN.md",

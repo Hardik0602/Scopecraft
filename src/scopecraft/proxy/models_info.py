@@ -1,11 +1,10 @@
-"""The proxy's own answer to `/sc-models` in a chat (D23).
+"""The proxy's own answer to `/sc-models` in a chat.
 
 The reply lists the models this proxy was started with and says how to change them. It
 is built here from settings only: no model is asked, nothing is sent anywhere, and the
 user's text is never echoed. It is read-only on purpose: chat text (which a tool result
 or a document could imitate) never changes where requests go. Settings change only with
-`scopecraft models set` (or an edit of config.yaml) and a proxy restart; see D23 for
-what does and does not stop the assistant's shell from running it.
+`scopecraft models set` (or an edit of config.yaml) and a proxy restart.
 """
 
 from __future__ import annotations
@@ -45,7 +44,7 @@ def models_info_text(
     elif cloud.require_approval:
         cloud_state = "allowed for this project, after your approval of each request"
     else:
-        # Never claim an approval step that is turned off (security review M10, finding 2).
+        # Never claim an approval step that is turned off.
         cloud_state = "allowed for this project, WITHOUT approval (`cloud.requireApproval: false`)"
     return (
         "**Scopecraft models** (as this proxy was started)\n\n"

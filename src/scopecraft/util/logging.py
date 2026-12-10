@@ -1,4 +1,4 @@
-"""Metadata-only event logger for the proxy (guide §7.3).
+"""Metadata-only event logger for the proxy.
 
 Logs must never hold prompts, replies, tool arguments, redaction maps, keys or
 file paths. Instead of trusting every caller, this logger only accepts a fixed
@@ -48,21 +48,21 @@ VOCABULARY: Mapping[str, frozenset[str]] = {
             "rejected",
             "stream_error",
             "cloud_call",
-            # the proxy loaded (and maybe swapped) a local model in LM Studio (M10b)
+            # the proxy loaded (and maybe swapped) a local model in LM Studio
             "model_load",
         }
     ),
-    # which routing rule chose the cloud (or would have; guide 7.4)
+    # which routing rule chose the cloud (or would have)
     "trigger": frozenset(
         {"user_request", "local_error", "context_overflow", "complex_architecture"}
     ),
     # the user's answer for one cloud payload (proxy/approval.py)
     "approval": frozenset({"approved", "denied", "timeout", "error", "skipped_by_config"}),
-    # "proxy": the proxy answered by itself (`/sc-models`, D23); no model was asked
+    # "proxy": the proxy answered by itself (`/sc-models`); no model was asked
     "route": frozenset({"local", "cloud", "none", "proxy"}),
-    # which local model a local request used (D23)
+    # which local model a local request used
     "local_model": frozenset({"main", "second"}),
-    # local.backgroundRequest on a background request (D24): set on it, dropped after the
+    # local.backgroundRequest on a background request: set on it, dropped after the
     # model refused it (sent again without), or skipped (that model refused it before)
     "background_fields": frozenset({"set", "dropped", "skipped"}),
     "cloud": frozenset({"allowed", "blocked"}),
@@ -111,7 +111,7 @@ VOCABULARY: Mapping[str, frozenset[str]] = {
             "bad_host",
             "bad_body",
             "not_found",
-            # the chat picked the second local model, but none is set (D23)
+            # the chat picked the second local model, but none is set
             "no_second_model",
         }
     ),
@@ -123,7 +123,7 @@ VOCABULARY: Mapping[str, frozenset[str]] = {
             "upstream_body",
             "stream_broken",
             "internal",
-            # LM Studio refused to load a model; its native API is missing (M10b)
+            # LM Studio refused to load a model; its native API is missing
             "model_load_failed",
             "load_api_missing",
             "cloud_no_key",
@@ -143,7 +143,7 @@ _INT_FIELDS = frozenset(
         "status",
         "upstream_status",
         "latency_ms",
-        # cloud_call: the user's approval wait and the provider's part, apart (M9)
+        # cloud_call: the user's approval wait and the provider's part, apart
         "approval_ms",
         "provider_ms",
         "prompt_tokens",
@@ -170,7 +170,7 @@ _INT_FIELDS = frozenset(
         "unloaded",
     }
 )
-# followed: the request asked for `loaded` and used the model the chat is on (M10b)
+# followed: the request asked for `loaded` and used the model the chat is on
 _BOOL_FIELDS = frozenset({"stream", "tools", "clamped", "joined", "followed"})
 _ID_FIELDS = frozenset({"project"})
 
@@ -262,7 +262,7 @@ def format_event(event: str, fields: Mapping[str, FieldValue]) -> str:
 
 
 #: Called after every line `log_event` writes (the terminal approval prompt uses it to
-#: show itself again below a log line; M9). Listeners get no arguments, so no log
+#: show itself again below a log line). Listeners get no arguments, so no log
 #: content can reach them.
 _line_listeners: list[Callable[[], None]] = []
 

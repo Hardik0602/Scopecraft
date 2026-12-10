@@ -354,7 +354,7 @@ def _project_or_exit(config: GlobalConfig, project_dir: Path) -> EffectiveConfig
     return effective_config(config, context)
 
 
-# --- setup and the three model names (D23) ------------------------------------------
+# --- setup and the three model names ------------------------------------------
 
 _SecondOption = Annotated[
     str | None, typer.Option("--second", help="Second local model id (picked per chat).")
@@ -603,7 +603,7 @@ def models_set(
     if choice == current:
         typer.echo("No change to the models.")
         # Still bring the projects' opencode.json up to date (e.g. the `loaded` entry
-        # and its pinned agents after an upgrade, M10b); unchanged files are left alone.
+        # and its pinned agents after an upgrade); unchanged files are left alone.
         _report_refresh(config)
         return
     try:
@@ -965,8 +965,8 @@ def _cloud_summary(config: GlobalConfig, loaded: LoadedKey) -> str:
 
 
 def _approval_front_end() -> Callable[[CloudRuntime], None]:
-    """Register the terminal approval front end when the proxy starts (the only one
-    since M12; web approval was removed, D25)."""
+    """Register the terminal approval front end when the proxy starts (the only
+    one)."""
 
     def start(runtime: CloudRuntime) -> None:
         TerminalApprover(runtime.approvals).start(asyncio.get_running_loop())
@@ -1060,11 +1060,11 @@ def proxy_start(
     sclog.log_event("proxy_start", port=port)
     try:
         # The key goes from the Keychain straight to the cloud client: never into an
-        # environment, which other programs of this user can read (M9, F7).
+        # environment, which other programs of this user can read.
         runtime = CloudRuntime.build(config, key=loaded.key, read_env_key=False)
         proxy = create_app(config, cloud=runtime, front_ends=_approval_front_end())
         # The cloud client now holds the key; take it out of the environment so no
-        # program the proxy starts can inherit it (threat review F1).
+        # program the proxy starts can inherit it.
         forget_key(cloud)
         serve(proxy, sock)
     finally:

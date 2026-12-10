@@ -42,7 +42,7 @@ class FileTooLargeError(OSError):
 
 
 def read_small_file(path: Path, max_bytes: int = MAX_SETTINGS_FILE_BYTES) -> bytes:
-    """Read a small settings file without ever blocking on it (M9 security review 3).
+    """Read a small settings file without ever blocking on it.
 
     Opened with O_NONBLOCK, then the open file itself (not the path) must be a regular
     file of at most `max_bytes`: a FIFO, `/dev/zero` or a huge file that a program of the

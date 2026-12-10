@@ -34,7 +34,7 @@ from scopecraft.redaction.secrets import GENERIC_KIND, credential_kind, looks_li
 ALLOW_NON_LOOPBACK = "allow_non_loopback"
 
 Trigger = Literal["user_request", "local_error", "context_overflow", "complex_architecture"]
-# Only the terminal is left: web approval was removed in M12 (D25). The key stays so
+# Only the terminal is left: web approval was removed. The key stays so
 # existing config files, which all say `approvalMode: terminal`, keep loading.
 ApprovalMode = Literal["terminal"]
 ALL_TRIGGERS: tuple[Trigger, ...] = get_args(Trigger)
@@ -201,7 +201,7 @@ class DocsConfig(ConfigModel):
 
 
 class SearchConfig(ConfigModel):
-    """The docs search index (guide 7.2): where it lives and how much one search returns."""
+    """The docs search index: where it lives and how much one search returns."""
 
     index_path: str = Field(default="~/.scopecraft/index", min_length=1)
     top_k: int = Field(default=5, ge=1, le=10)
@@ -217,7 +217,7 @@ class TextBlock(ConfigModel):
 
 def _default_strip_blocks() -> list[TextBlock]:
     # Gemma 4 in LM Studio sometimes streams an (empty) thinking block as plain
-    # content after a tool result: `<|channel>thought\n<channel|>` (M4, 2026-11-25).
+    # content after a tool result: `<|channel>thought\n<channel|>`.
     return [TextBlock(start="<|channel>", end="<channel|>")]
 
 
@@ -234,18 +234,18 @@ def is_loopback_host(host: str) -> bool:
 class LocalConfig(ConfigModel):
     endpoint: str = "http://127.0.0.1:1234/v1"
     # The local route sends content unredacted, so its endpoint must be on this
-    # machine unless the user explicitly says otherwise (M6).
+    # machine unless the user explicitly says otherwise.
     allow_non_loopback: bool = False
-    # The id LM Studio's server lists for the model (`GET /v1/models`), not its file name (D22).
+    # The id LM Studio's server lists for the model (`GET /v1/models`), not its file name.
     model: str = Field(default="google/gemma-4-26b-a4b-qat", min_length=1)
     # An optional second local model the user can pick per chat in OpenCode (the
-    # `local2` model in opencode.json); same server and context limit (D23).
+    # `local2` model in opencode.json); same server and context limit.
     second_model: str | None = Field(default=None, min_length=1)
     max_context_tokens: int = Field(default=16384, ge=1024)
     # How long the proxy waits for LM Studio on one request (connect, and each read).
     request_timeout_seconds: int = Field(default=300, ge=1, le=3600)
     # The proxy loads the model a request needs in LM Studio (at maxContextTokens) and,
-    # when there is no room, unloads Scopecraft's other model first (M10b). Off: LM Studio
+    # when there is no room, unloads Scopecraft's other model first. Off: LM Studio
     # loads models by itself on first use, at its default context, and never swaps.
     manage_loading: bool = True
     # How long one model load may take before the request fails.
@@ -255,8 +255,8 @@ class LocalConfig(ConfigModel):
     request_defaults: dict[str, Any] = Field(default_factory=dict)
     # Request fields the proxy sets on background requests (the hidden agents' `loaded`
     # model: title, summary, compaction), replacing what the agent sent. "none" makes a
-    # thinking model answer at once (M11 spike: Qwen 3.5 title 0.5 s instead of 39 s and
-    # empty); a model that refuses a field gets the request again without them (D24).
+    # thinking model answer at once (a title in 0.5 s instead of 39 s); a model that
+    # refuses a field gets the request again without them.
     # {} turns it off. The user's own chats never get these fields.
     background_request: dict[str, Any] = Field(default_factory=lambda: {"reasoning_effort": "none"})
     # Blocks removed from the very start of a local model's answer, e.g. thinking
@@ -346,12 +346,12 @@ class CloudConfig(ConfigModel):
     model: str = Field(default="openai/gpt-oss-120b", min_length=1)
     fallback_models: list[str] = Field(default_factory=list)
     max_requests_per_minute: int = Field(default=25, ge=1)
-    # Provider token limits (Groq free plan: 8,000 a minute, 200,000 a day; Q8).
+    # Provider token limits (Groq free plan: 8,000 a minute, 200,000 a day).
     # A request estimated above either is refused before approval.
     max_tokens_per_minute: int = Field(default=8000, ge=1)
     max_tokens_per_day: int = Field(default=200000, ge=1)
     # The prompt estimate (characters / 4) is multiplied by this before the limits
-    # are checked. Measured in M6: chars/4 is 16% to 21% high for real OpenCode and
+    # are checked. Measured: chars/4 is 16% to 21% high for real OpenCode and
     # OpenChamber requests (mostly JSON) and 8% to 18% low for plain prose.
     token_estimate_factor: float = Field(default=1.0, ge=1.0, le=3.0)
     # How long the proxy waits for the cloud provider on one request (connect, and each read).
@@ -359,7 +359,7 @@ class CloudConfig(ConfigModel):
     # Longest `Retry-After` the proxy honours before its single retry; longer waits fail.
     max_retry_wait_seconds: int = Field(default=30, ge=0, le=600)
     api_key_env: str = "GROQ_API_KEY"
-    # macOS Keychain service the proxy reads the key from at start (M9, F7): the key then
+    # macOS Keychain service the proxy reads the key from at start: the key then
     # never sits in a process environment, which other programs of the user can read.
     # "" turns it off; the proxy then uses the variable named by api_key_env (weaker).
     api_key_keychain_service: str = "groq"
@@ -382,7 +382,7 @@ class CloudConfig(ConfigModel):
     def _approval_mode(cls, value: Any) -> Any:
         if value == "web":
             raise ValueError(
-                "web approval was removed (D25); use terminal: approve each cloud request "
+                "web approval was removed; use terminal: approve each cloud request "
                 "with y in the proxy's window"
             )
         return value

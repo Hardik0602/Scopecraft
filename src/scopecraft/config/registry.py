@@ -1,4 +1,4 @@
-"""Project registry: `projectId -> absolute project path` (guide 6a).
+"""Project registry: `projectId -> absolute project path`.
 
 Stored in `~/.scopecraft/projects.json` as
 `{"version": 1, "projects": {"<projectId>": "<absolute path>"}}`.
@@ -40,7 +40,7 @@ def load_registry(registry: Path | None = None) -> dict[str, Path]:
     """Return the registered projects. A missing file is an empty registry."""
     source = registry if registry is not None else paths.registry_path()
     try:
-        text = read_small_file(source).decode("utf-8")  # never blocks (M9 review 3)
+        text = read_small_file(source).decode("utf-8")  # never blocks
     except FileNotFoundError:
         return {}
     except (OSError, UnicodeDecodeError) as exc:

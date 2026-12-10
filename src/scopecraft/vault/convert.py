@@ -2,7 +2,7 @@
 
 The body is kept unchanged except for one thing: absolute raw-GitHub links that
 point at another note on the same branch, and whose target is in the vault, are
-rewritten as relative links so clicking them opens the note in Obsidian (A8).
+rewritten as relative links so clicking them opens the note in Obsidian.
 Every other link is left as it is (D-b: links to another release's branch stay
 absolute). YAML front matter records where the note came from.
 """
@@ -29,7 +29,7 @@ DOCS_TAG = "servicenow-docs"
 # A markdown inline link to a raw GitHub file; the URL ends at whitespace or ')'.
 _RAW_LINK_RE = re.compile(r"\]\((https://raw\.githubusercontent\.com/[^)\s]+)\)")
 
-# Characters kept as they are when URL-encoding a relative link (same as the S7 spike).
+# Characters kept as they are when URL-encoding a relative link (same set browsers keep).
 _LINK_SAFE_CHARS = "/._-~"
 
 
@@ -121,7 +121,7 @@ class NoteSource:
 
 
 def front_matter(source: NoteSource) -> str:
-    """YAML front matter block (guide 7.1), ending with the closing `---` line."""
+    """YAML front matter block, ending with the closing `---` line."""
     data = {
         "release": source.release,
         "source_repo": source.repo_slug,

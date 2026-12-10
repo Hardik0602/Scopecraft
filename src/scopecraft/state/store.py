@@ -1,4 +1,4 @@
-"""Append-only project state (guide 7.7).
+"""Append-only project state.
 
 The state file (`project.json` `projectStatePath`, default `.scopecraft/state.json`)
 is a JSON list of entries. This module offers exactly two operations: `read()` and

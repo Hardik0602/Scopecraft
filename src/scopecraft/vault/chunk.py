@@ -1,4 +1,4 @@
-"""Split a vault note into small, searchable chunks (guide 7.2).
+"""Split a vault note into small, searchable chunks.
 
 A note is split at its markdown headings, so each chunk is one section, labelled
 with its heading path (`Parameters > name`). Lines inside fenced code blocks are

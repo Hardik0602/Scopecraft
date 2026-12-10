@@ -1,4 +1,4 @@
-"""SQLite FTS5 search index over the docs vault and the user's custom notes (guide 7.2).
+"""SQLite FTS5 search index over the docs vault and the user's custom notes.
 
 One index file per release, `<search.indexPath>/<release>.sqlite`, always outside
 the Obsidian vault and the docs clone. It holds:

@@ -46,7 +46,7 @@ KINDS: tuple[str, ...] = (
 #: Kinds kept only in memory for one request.
 EPHEMERAL_KINDS = frozenset({"SECRET"})
 
-# The placeholder format (Q6). Changing these two strings changes every placeholder.
+# The placeholder format. Changing these two strings changes every placeholder.
 PLACEHOLDER_OPEN = "<"
 PLACEHOLDER_CLOSE = ">"
 
@@ -96,7 +96,7 @@ def allowed_map_folder(root: Path) -> Path:
 
     The root is resolved (a project reached through a link is fine), but `.scopecraft`
     itself is not: if it is a link (for example into an iCloud folder), a map inside it
-    resolves elsewhere and is refused (M9 security review 5, finding 1).
+    resolves elsewhere and is refused.
     """
     return root.resolve() / PROJECT_DIR_NAME
 
@@ -205,7 +205,7 @@ class RedactionMap:
 
         Used to restore a reply: a placeholder the model made up that happens to
         exist elsewhere in the project map must not be restored to that unrelated
-        original (Q6, step 8: a model invented `FIELD_3`, which belonged to another
+        original (a model can invent `FIELD_3` when that placeholder belongs to another
         file). Unknown placeholders stay visible in the reply instead.
         """
         clone = RedactionMap()
@@ -320,8 +320,7 @@ def _outside_or_error(
     """A link met while walking means a folder or file was swapped for a link.
 
     Opening a link with O_NOFOLLOW fails with ELOOP, or with ENOTDIR when O_DIRECTORY is
-    also set (macOS); `name` is looked at to tell that from a real error (M9 security
-    review 7, finding 1).
+    also set (macOS); `name` is looked at to tell that from a real error.
     """
     if exc.errno == errno.ELOOP or (exc.errno == errno.ENOTDIR and _is_link(name, dir_fd)):
         return MapOutsideProjectError(
@@ -337,7 +336,7 @@ def _open_map_folder(path: Path, inside: Path) -> tuple[int, str]:
     The walk starts at `inside` (the project's real `.scopecraft`) and opens, creating
     when missing, each folder of the map's resolved path with O_NOFOLLOW. The map is
     then locked, read and written through that folder handle, so a folder swapped for
-    a link after this walk cannot redirect it (M9 security review 6, finding 1).
+    a link after this walk cannot redirect it.
     """
     try:
         relative = path.resolve().relative_to(inside)
@@ -371,7 +370,7 @@ def _require_same_folder(folder: int, path: Path) -> None:
 
     A folder renamed out of the project after the walk keeps its handle, while the
     path check alone passes (the path no longer exists, so it resolves inside). Compare
-    device and inode (M9 security review 7, finding 2).
+    device and inode.
     """
     try:
         same = os.path.samestat(os.fstat(folder), path.resolve().parent.stat())
@@ -437,14 +436,14 @@ def open_map(path: Path, *, inside: Path, timeout: float | None = None) -> Itera
     nothing is saved. Any read, lock or write failure raises MappingError.
 
     `inside` (see `allowed_map_folder`) is required: the map must stay in the project's
-    real `.scopecraft` (M9 security reviews 4 to 6). Its location is checked before
+    real `.scopecraft`. Its location is checked before
     anything is created, the folders are then opened without following links and the
     map is locked, read and written only through that folder handle, and the location
     (by path, and the handle against the path) is checked again after the lock and
     right before the write. A link met on the way, or a folder moved away, raises
     MapOutsideProjectError.
     """
-    _require_inside(path, inside)  # before any folder is created (review 6, finding 3)
+    _require_inside(path, inside)  # before any folder is created
     folder, name = _open_map_folder(path, inside)
     try:
         try:

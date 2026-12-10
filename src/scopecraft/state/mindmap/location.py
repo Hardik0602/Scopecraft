@@ -1,6 +1,6 @@
 """Where a project's mind map may live, and whether that folder is cloud-synced.
 
-Guard (guide 7.7 and the vault-sync safety rules): the map is written only to
+Guard (the vault-sync safety rules): the map is written only to
 `<map root>/projects/<...>.canvas`, where the map root is `mindmap.outputDir` or,
 when that is blank, `docs.vaultPath`. A map root inside the docs vault (other than the
 vault itself), the docs clone or the search index is refused, so an edited
@@ -10,7 +10,7 @@ Cloud-sync check: best effort. It looks for well-known sync folder names in the 
 and, for a path under ~/Desktop or ~/Documents, asks Finder's settings whether iCloud's
 "Desktop & Documents" sync is on for that folder (`FXICloudDriveDesktop` /
 `FXICloudDriveDocuments` in `com.apple.finder`). An iCloud Drive folder named `Desktop`
-is not enough: it can exist, empty, while the sync is off (user's Mac, M7).
+is not enough: it can exist, empty, while the sync is off.
 """
 
 from __future__ import annotations

@@ -4,8 +4,8 @@
   with the file, the field path and a fix hint; callers stop.
 * `load_project()` reads a project's `project.json`. It never raises for a bad
   file: anything missing or invalid gives a `ProjectContext` that is
-  confidential with cloud blocked, plus the reason (fail closed, guide 6a).
-* `effective_config()` applies the merge rules (guide section 6).
+  confidential with cloud blocked, plus the reason (fail closed).
+* `effective_config()` applies the merge rules.
 """
 
 from __future__ import annotations
@@ -278,7 +278,7 @@ def load_project(project_dir: str | os.PathLike[str]) -> ProjectContext:
             f"project folder {root} does not exist", root, code="project_missing"
         )
     try:
-        # Never blocks: the agent can put a FIFO where project.json was (M9 review 3).
+        # Never blocks: the agent can put a FIFO where project.json was.
         text = read_small_file(source).decode("utf-8")
     except FileNotFoundError:
         return ProjectContext.unidentified(f"{source} not found", root, code="project_missing")

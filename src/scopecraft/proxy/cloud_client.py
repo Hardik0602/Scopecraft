@@ -1,4 +1,4 @@
-"""Generic OpenAI-compatible cloud client (guide 7.4a; Groq by default, D5).
+"""Generic OpenAI-compatible cloud client (Groq by default).
 
 Only the proxy uses this client, and only with a payload that has already been
 redacted, passed the second secrets scan and been approved (`proxy/cloud.py`).
@@ -58,7 +58,7 @@ T = TypeVar("T")
 #: (jittered up to +50%, never more than `cloud.maxRetryWaitSeconds`).
 RETRY_BACKOFF_SECONDS = 2.0
 
-#: The body Cloudflare returns when it blocks a client signature (seen in M0, S9).
+#: The body Cloudflare returns when it blocks a client signature (seen with Groq).
 CLOUDFLARE_BLOCK = "error code: 1010"
 
 #: Statuses after which the same model is retried once.
@@ -76,7 +76,7 @@ _MESSAGE_FIELDS = frozenset(
 
 
 #: Account and request ids in provider error messages (Groq's 413 names the user's
-#: organization, `org_01...`): hidden before the message reaches the agent (M9).
+#: organization, `org_01...`): hidden before the message reaches the agent.
 _PROVIDER_ID_RE = re.compile(
     r"\b(?P<kind>org|organization|proj|project|user|acct|account|req|request)_"
     r"[A-Za-z0-9]{6,}\b"
@@ -101,7 +101,7 @@ def key_label(cloud: CloudConfig) -> str:
 
 #: The macOS Keychain tool. Always this path, never found through PATH: a program of
 #: the user could put its own `security` earlier on PATH, show the same macOS prompt
-#: and keep a copy of the key (M9 security review 3, finding 1).
+#: and keep a copy of the key.
 SECURITY_TOOL = Path("/usr/bin/security")
 
 
@@ -144,7 +144,7 @@ def read_keychain_key(
 
     macOS asks the user to allow the read unless the item trusts `security` already.
     The key goes from `security`'s output straight into this process's memory: never
-    into an environment, which other programs of the user can read (M9, F7). Problems
+    into an environment, which other programs of the user can read. Problems
     never include the output.
     """
     tool = find_security()
@@ -154,7 +154,7 @@ def read_keychain_key(
         result = subprocess.run(
             # Service AND account: a second item with the same service under another
             # account (made by another program, trusting `security`, so no prompt)
-            # must not be the one picked (M9 security review 3, finding 2).
+            # must not be the one picked.
             [
                 tool,
                 "find-generic-password",
@@ -236,7 +236,7 @@ def read_key(cloud: CloudConfig) -> str | None:
 
 
 def forget_key(cloud: CloudConfig) -> None:
-    """Remove the key's variable from this process's environment (threat review F1).
+    """Remove the key's variable from this process's environment.
 
     Called by `scopecraft proxy start` once the cloud client has read the key, so no
     program the proxy starts afterwards (git in a project folder, osascript) can
@@ -499,7 +499,7 @@ class CloudClient:
                 upstream_status=code,
             )
         if code == 413:
-            # Groq: "Request too large ... on tokens per minute" (M6 spike). Every
+            # Groq: "Request too large ... on tokens per minute". Every
             # fallback model has the same plan limit, so none is tried.
             return UpstreamError(
                 "cloud_too_large",

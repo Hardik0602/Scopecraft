@@ -216,7 +216,7 @@ def _hide_unknown_key(problem: Problem, loc: tuple[int | str, ...]) -> Problem:
 def load_profile(path: Path) -> RedactionProfile:
     """Load and validate the profile at `path`. Raises ProfileError on any problem."""
     try:
-        text = read_small_file(path).decode("utf-8")  # never blocks (M9 review 3)
+        text = read_small_file(path).decode("utf-8")  # never blocks
     except FileNotFoundError:
         raise ProfileError(
             path,

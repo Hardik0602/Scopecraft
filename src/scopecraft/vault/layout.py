@@ -32,7 +32,7 @@ MANIFEST_FILE_NAME = ".sync-manifest.json"
 #: Hidden folder in the vault where changed notes are written before they move into place.
 STAGING_DIR_NAME = ".scopecraft-staging"
 
-#: Vault folder for project mind maps (guide 7.7); never touched by the sync.
+#: Vault folder for project mind maps; never touched by the sync.
 PROJECTS_DIR_NAME = "projects"
 
 #: Obsidian's own settings folder; never touched by the sync.

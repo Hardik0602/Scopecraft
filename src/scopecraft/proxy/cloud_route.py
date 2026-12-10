@@ -1,4 +1,4 @@
-"""The cloud route of one chat request (guide 7.4 to 7.6), from routing decision to reply.
+"""The cloud route of one chat request , from routing decision to reply.
 
 `run_cloud` is called by the app once `decide_route` (or a local failure) chose
 the cloud. In order, and stopping at the first problem, with nothing sent:
@@ -7,7 +7,7 @@ the cloud. In order, and stopping at the first problem, with nothing sent:
 2. redact the request, check the map is git-ignored, run the second secrets
    pass, cap the answer length (`proxy/cloud.py`);
 3. refuse it if it can never fit the plan's token limits (`check_size`);
-4. join identical pending work, or start it (`InFlight`, Q7). The shared work
+4. join identical pending work, or start it (`InFlight`). The shared work
    asks for approval and only on "approved" (or approval turned off by config)
    calls the cloud client, then restores the reply;
 5. answer the agent: an OpenAI-style error before any byte, or the reply. A
@@ -116,7 +116,7 @@ class CloudRuntime:
     limiter: CloudLimiter
     approvals: ApprovalQueue
     inflight: InFlight
-    # Each project's safety settings as first seen while the proxy runs (F2).
+    # Each project's safety settings as first seen while the proxy runs.
     settings: SettingsGuard = field(default_factory=SettingsGuard)
 
     @classmethod
@@ -173,7 +173,7 @@ async def cloud_status_payload(config: GlobalConfig, runtime: CloudRuntime) -> d
             "maxRequestsPerMinute": usage.max_requests_per_minute,
         },
         "modelList": None,
-        # The local model ids this proxy was started with, for `scopecraft models` (D23).
+        # The local model ids this proxy was started with, for `scopecraft models`.
         "localModels": {"main": config.local.model, "second": config.local.second_model},
     }
     if cloud.enabled and runtime.client.key_present:
@@ -405,7 +405,7 @@ async def run_cloud(
         )
 
     # Judge the profile this payload was really redacted with, not another read of the
-    # file: one swapped between reads must not pass (M9 security review, finding 1).
+    # file: one swapped between reads must not pass.
     checked = await asyncio.to_thread(runtime.settings.check, config, ctx.project, prepared.profile)
     if checked is not None and checked.weakened:
         done(403, reason=WEAKENED_CODE)

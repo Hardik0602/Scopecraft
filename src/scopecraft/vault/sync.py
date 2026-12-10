@@ -1,6 +1,6 @@
 """`scopecraft vault sync`: build or update the docs vault for the configured release.
 
-Order of work (guide 7.1), chosen so a failure never leaves the vault half-built:
+Order of work, chosen so a failure never leaves the vault half-built:
 
 1. Take a lock so two syncs cannot run at once.
 2. Git: check the branch exists, then clone or fetch it. Nothing in the vault has
@@ -13,7 +13,7 @@ Order of work (guide 7.1), chosen so a failure never leaves the vault half-built
    gone or newly excluded, refresh `llms.txt` and the release `README.md`.
 6. Write the manifest last. An interrupted run leaves the old manifest, so the
    next run redoes whatever did not finish.
-7. Update the search index for the notes that changed (guide 7.1 step 8). A
+7. Update the search index for the notes that changed . A
    failure here leaves the vault synced; the summary carries the error, and the
    next sync or `scopecraft vault reindex` catches the index up.
 

@@ -1,4 +1,4 @@
-"""The environment of programs Scopecraft starts (M9 threat review, F1).
+"""The environment of programs Scopecraft starts.
 
 The proxy holds the cloud key in an environment variable (`cloud.apiKeyEnv`), and
 every program it starts would inherit it. Some of those programs read
@@ -26,8 +26,7 @@ import os
 PROJECT_GIT_OPTIONS: tuple[str, ...] = ("-c", "core.fsmonitor=false")
 
 #: Hidden from the start, before any config is loaded: the default of `cloud.apiKeyEnv`
-#: (config/models.py; a test keeps them equal). The loader adds the configured name
-#: (M9 security review, finding 4).
+#: (config/models.py; a test keeps them equal). The loader adds the configured name.
 DEFAULT_KEY_VARIABLE = "GROQ_API_KEY"
 
 _hidden: set[str] = {DEFAULT_KEY_VARIABLE}

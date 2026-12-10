@@ -1,18 +1,18 @@
 """The project's OpenCode config (`opencode.json`) that `scopecraft init` writes or prints.
 
-Contents (guide 7.9; measured in M0, A3, A13, A14; used in the M4 and M6 sessions):
+Contents:
 
 * the scopecraft proxy as the only provider, at the project URL `/p/<projectId>/v1`,
   offering the main local model (`local`) and, when `local.secondModel` is set, the
-  second one (`local2`, D23), each with its context limit set to `local.maxContextTokens`;
+  second one (`local2`), each with its context limit set to `local.maxContextTokens`;
 * every hidden agent (title, summary, compaction) and sub-agent pinned to it, and every
-  other provider denied, so no model call can bypass the proxy (A3);
-* the trimmed tool set (A13, D3): skills, web search and fetch, questions, Code Mode,
+  other provider denied, so no model call can bypass the proxy;
+* the trimmed tool set: skills, web search and fetch, questions, Code Mode,
   sub-agents, OpenCode's maintenance tools and OpenChamber's own tools denied;
 * the `search_vault` MCP server and the permission to call it without asking.
 
 `inspect_opencode_config` and `parse_model_list` check an existing file and the output of
-`opencode models` for `scopecraft doctor` (M8).
+`opencode models` for `scopecraft doctor`.
 """
 
 from __future__ import annotations
@@ -30,11 +30,11 @@ from scopecraft.util.fsutil import read_small_file, write_atomic
 OPENCODE_FILE_NAME = "opencode.json"
 PROVIDER_ID = "scopecraft"
 MODEL_KEY = "local"
-#: The second local model's key; the proxy maps it to `local.secondModel` (D23).
+#: The second local model's key; the proxy maps it to `local.secondModel`.
 SECOND_MODEL_KEY = "local2"
 #: "Whichever Scopecraft model is loaded now". The hidden agents are pinned to it, so a
 #: title or summary never makes LM Studio swap models, and the proxy can tell their
-#: requests apart (M10b; the proxy resolves it, proxy/lmstudio.py and router.py).
+#: requests apart (the proxy resolves it, proxy/lmstudio.py and router.py).
 LOADED_MODEL_KEY = "loaded"
 MCP_SERVER_NAME = "scopecraft"
 #: Answer size OpenCode asks for per request (it budgets the rest of the context itself).
@@ -99,7 +99,7 @@ def hidden_agent_model_key(config: GlobalConfig) -> str:
     """The model the hidden agents and sub-agents are pinned to: always `loaded`. With
     two local models they then follow the chat's model (no swaps); in every setup the
     proxy can tell their requests apart, so `/cloud` and the keywords in the user's
-    message never send a title or summary to the cloud (D23, 2026-12-06)."""
+    message never send a title or summary to the cloud."""
     del config  # the same in every setup; kept so callers need not change
     return LOADED_MODEL_KEY
 
@@ -155,7 +155,7 @@ def render_opencode_config(data: dict[str, Any]) -> str:
     return json.dumps(data, indent=2) + "\n"
 
 
-# --- Checking an existing opencode.json (`scopecraft doctor`, M8) ---------------------
+# --- Checking an existing opencode.json (`scopecraft doctor`) -------------------------
 
 #: One line of `opencode models` output: `<provider>/<model>` (model ids may hold `/`).
 #: Measured with OpenCode 2.3.2 on 2026-11-29: one id per line, nothing else on stdout.
@@ -267,7 +267,7 @@ def inspect_opencode_config(data: Any, expected_url: str, project_dir: Path) -> 
 
     Hand-merged files pass as long as they keep the parts that matter: a provider at
     this project's URL, the default model and every pinned agent on it, and the
-    policies that deny every other provider (A3).
+    policies that deny every other provider.
     """
     report = ConfigReport()
     if not isinstance(data, dict):
@@ -298,7 +298,7 @@ def inspect_opencode_config(data: Any, expected_url: str, project_dir: Path) -> 
     else:
         # Pinned to the provider but not to `loaded` (a project made before 2026-12-06):
         # the proxy cannot tell their requests from the user's, so a `/cloud` message also
-        # sends its title or summary to the cloud (D23; security review of a44c35e).
+        # sends its title or summary to the cloud.
         old_pins = [
             name for name in PINNED_AGENTS if _model_key(agent_model(name)) != LOADED_MODEL_KEY
         ]
@@ -343,7 +343,7 @@ def refresh_models(config: GlobalConfig, project_dir: Path, project_id: str) -> 
 
     Only the scopecraft provider's `models` entry changes, plus the model of each pinned
     agent that uses the provider's `local` or `loaded` model (it becomes
-    `hidden_agent_model_key`, M10b), and only in a file that parses as JSON and passes
+    `hidden_agent_model_key`), and only in a file that parses as JSON and passes
     `inspect_opencode_config` without a failure (so a file the user changed in ways that
     matter is never rewritten). Anything else is skipped with the reason; the caller
     prints the entry to add by hand.
@@ -353,7 +353,7 @@ def refresh_models(config: GlobalConfig, project_dir: Path, project_id: str) -> 
         return ModelsRefresh(path, "skipped", "it is a link, not a file")
     try:
         # Never blocks and never reads more than a settings file: the assistant can write
-        # here, and a FIFO in its place would hang `models set` (security review, a9fbc56).
+        # here, and a FIFO in its place would hang `models set`.
         raw = read_small_file(path).decode("utf-8")
     except FileNotFoundError:
         return ModelsRefresh(path, "skipped", "no opencode.json")

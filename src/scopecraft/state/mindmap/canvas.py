@@ -1,4 +1,4 @@
-"""Render the mind map as an Obsidian JSON Canvas file (guide 7.7).
+"""Render the mind map as an Obsidian JSON Canvas file.
 
 Output rules:
 

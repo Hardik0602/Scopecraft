@@ -30,7 +30,7 @@ class GitError(Exception):
 
 def _git_env() -> dict[str, str]:
     """Environment for git: never prompt for credentials, stable English messages."""
-    env = childenv.child_env()  # never the cloud key (threat review F1)
+    env = childenv.child_env()  # never the cloud key
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["LC_ALL"] = "C"
     return env
@@ -114,7 +114,7 @@ def shallow_commits(clone_dir: Path) -> int:
 
 
 def prune_old_commits(clone_dir: Path) -> None:
-    """Drop every commit but the checked-out one, so the clone does not grow (M9).
+    """Drop every commit but the checked-out one, so the clone does not grow.
 
     `git fetch --depth 1` adds the new commit's objects and keeps the old ones: the
     clone's `refs/remotes/origin/<branch>` (a fetch from an explicit URL never moves
@@ -136,7 +136,7 @@ def _origin_url(clone_dir: Path) -> str:
 
 
 #: Written inside `.git` of every clone Scopecraft makes. A sync resets, cleans and prunes
-#: only a clone that has it (M9 security review 4, finding 4).
+#: only a clone that has it.
 CLONE_MARKER = "scopecraft-docs-clone"
 
 
@@ -144,7 +144,7 @@ def _mark_as_ours(clone_dir: Path) -> None:
     """Write the marker; a failure (read-only `.git`, full disk) is a GitError, not a trace.
 
     It runs before any fetch or reset of an adopted clone, and inside the temporary
-    folder of a new one, so a failure changes nothing (M9 security review 5, finding 3).
+    folder of a new one, so a failure changes nothing.
     """
     try:
         (clone_dir / ".git" / CLONE_MARKER).write_text(

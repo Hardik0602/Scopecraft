@@ -1,4 +1,4 @@
-"""Terminal approval (guide 7.5, `cloud.approvalMode: terminal`).
+"""Terminal approval (`cloud.approvalMode: terminal`).
 
 The proxy runs in the foreground of its own terminal. For each pending cloud
 request this front end prints what would be sent and asks `y/N`:

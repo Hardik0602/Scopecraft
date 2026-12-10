@@ -1,10 +1,9 @@
-"""Cloud approval (guide 7.5) and de-duplication of identical pending requests (Q7).
+"""Cloud approval and de-duplication of identical pending requests.
 
 The proxy runs in its own process, so approval cannot appear in the agent's chat.
 A cloud request that has been redacted and passed the second secrets pass waits
 here until the user approves or denies it out of band, in the proxy's terminal
-(the front end is added by `ApprovalQueue.add_front_end`; the web page was removed
-in M12, D25).
+(the front end is added by `ApprovalQueue.add_front_end`).
 
 Rules this module enforces:
 
@@ -17,7 +16,7 @@ Rules this module enforces:
 * with `cloud.requireApproval: false`, `ask` returns "skipped_by_config" (the
   caller logs that); redaction and fail-closed still apply.
 
-De-duplication (Q7, A4): `opencode run` sends a byte-identical second request
+De-duplication: `opencode run` sends a byte-identical second request
 while the first is still waiting. `InFlight` keys work by a digest of the
 project id and the redacted payload: the second request joins the first one's
 `Broadcast` instead of starting its own approval and cloud call, and receives
@@ -163,7 +162,7 @@ class ApprovalQueue:
             pending.info.payload = {}
 
 
-# --- de-duplication and replay (Q7) ----------------------------------------------------
+# --- de-duplication and replay ----------------------------------------------------
 
 
 @dataclass(frozen=True)

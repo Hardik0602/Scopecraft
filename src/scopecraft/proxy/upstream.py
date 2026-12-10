@@ -4,14 +4,14 @@ The proxy forwards chat requests here. Before sending, `prepare_local_request`:
 
 * replaces `model` with a configured id (the proxy, not the agent, picks the model):
   `local.secondModel` when the agent asked for the `local2` model, else `local.model`
-  (`pick_local_model`, D23);
+  (`pick_local_model`);
 * adds `local.requestDefaults` fields the request does not set itself;
 * on a background request (the hidden agents' `loaded` model), sets the
-  `local.backgroundRequest` fields over the request's own (D24);
+  `local.backgroundRequest` fields over the request's own;
 * caps the requested output tokens so prompt + answer fit in
-  `local.maxContextTokens` (OpenCode asks for 32,000; see decisions.md ideas).
+  `local.maxContextTokens` (OpenCode asks for 32,000).
   The prompt size is a chars/4 estimate, so this never refuses a request:
-  `context_overflow` routing is M6's job, and LM Studio reports a prompt that
+  `context_overflow` routing handles that, and LM Studio reports a prompt that
   really is too long.
 
 Everything else, including `tools`, `tool_choice` and the messages, is passed
@@ -38,14 +38,14 @@ from scopecraft.opencode_config import LOADED_MODEL_KEY, SECOND_MODEL_KEY
 #: room for only a handful of tokens is better rejected by LM Studio itself.
 MIN_OUTPUT_TOKENS = 256
 
-#: Characters per token for the prompt-size estimate (the M0 measurements used chars/4).
+#: Characters per token for the prompt-size estimate (chars/4).
 CHARS_PER_TOKEN = 4
 
 #: Request fields that cap the answer length (the newer and the older OpenAI name).
 OUTPUT_LIMIT_FIELDS = ("max_completion_tokens", "max_tokens")
 
 LocalSlot = Literal["main", "second"]
-#: What the agent asked for: one of the two models, or `loaded` (the hidden agents, M10b).
+#: What the agent asked for: one of the two models, or `loaded` (the hidden agents).
 Requested = Literal["main", "second", "loaded"]
 
 #: Longest piece of an upstream error message passed back to the agent.
@@ -120,7 +120,7 @@ def _is_count(value: object) -> TypeGuard[int]:
 
 def requested_slot(body: dict[str, Any]) -> Requested:
     """Which local model the agent asked for: "second" for `local2` (also written
-    `<provider>/local2`), "loaded" for `loaded` (the hidden agents, M10b), "main" for
+    `<provider>/local2`), "loaded" for `loaded` (the hidden agents), "main" for
     anything else, including no `model` at all."""
     model = body.get("model")
     key = model.rsplit("/", 1)[-1] if isinstance(model, str) else None
@@ -149,7 +149,7 @@ def prepare_local_request(
     """Return a copy of `body` adjusted for the local model (see module docstring).
 
     `model` is the id to send (from `pick_local_model`); None means `local.model`.
-    `background_fields` (a background request's `local.backgroundRequest`, D24) are set
+    `background_fields` (a background request's `local.backgroundRequest`) are set
     over whatever the request and `local.requestDefaults` say.
     The caller's dict is never modified.
     """

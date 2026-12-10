@@ -1,6 +1,6 @@
-"""Refuse the cloud when a project's safety settings got weaker (M9 threat review, F2).
+"""Refuse the cloud when a project's safety settings got weaker.
 
-The proxy reads `project.json` again on every request (guide 6a), and the agent can
+The proxy reads `project.json` again on every request, and the agent can
 edit that file and the redaction profile it names. Text in docs, tool output or
 files can steer the agent to do so. Without this guard, setting
 `isConfidential: false`, pointing `redactionProfilePath` at a profile without the
@@ -12,7 +12,7 @@ runs (`SettingsGuard`). When a later request finds them weaker, the cloud is
 blocked for that project with `settings_weakened` until the user restarts the proxy,
 which accepts the current settings. Stronger settings (more terms, cloud turned
 off) are fine. The settings are also described in the approval prompt, with any
-change since the first request (option a of F2).
+change since the first request.
 
 Weaker means any of: confidential to not confidential; `allowCloud` false to true;
 a cloud model allowed that was not; a term, term word, table, field, prefix or
@@ -39,7 +39,7 @@ from scopecraft.util.fsutil import read_small_file
 WEAKENED_CODE = "settings_weakened"
 
 #: A profile larger than this is treated as unreadable (real ones are a few KB). The
-#: path comes from project.json, which the agent can edit (M9 security review 2).
+#: path comes from project.json, which the agent can edit.
 MAX_PROFILE_BYTES = 1024 * 1024
 
 #: Parsed profiles kept, one per path; the oldest path is dropped first.
@@ -81,7 +81,7 @@ class ProfileSummary:
         detect = source.detect.model_dump()
         return cls(
             readable=profile is not None,
-            # Terms match case-insensitively with any run of spaces (guide 7.6).
+            # Terms match case-insensitively with any run of spaces.
             terms=frozenset(_SPACES_RE.sub(" ", t.strip().lower()) for t in source.terms),
             term_words=frozenset(w.lower() for w in source.term_words),
             tables=frozenset(source.tables),
@@ -131,7 +131,7 @@ class SafetySettings:
             )
         kind = "confidential" if self.confidential else "NOT confidential"
         # The path comes from project.json, which the agent can edit: quoted with repr,
-        # so a line break in it cannot add fake lines to the prompt (M9 review, finding 3).
+        # so a line break in it cannot add fake lines to the prompt.
         return f"redaction: {kind} project; profile {str(self.profile_path)!r}: {coverage}"
 
 
@@ -191,8 +191,8 @@ class GuardResult:
     settings: SafetySettings
     weakened: tuple[str, ...] = ()
     changed: tuple[str, ...] = ()
-    # Registered after the proxy started: nothing earlier to compare with (M9 security
-    # review, finding 2), so the approval says so plainly.
+    # Registered after the proxy started: nothing earlier to compare with, so the
+    # approval says so plainly.
     new_project: bool = False
 
     def approval_lines(self) -> tuple[str, ...]:
@@ -226,7 +226,7 @@ class SettingsGuard:
     """Remembers each project's settings as first seen while the proxy runs.
 
     check() runs in worker threads. Files are read without the lock (a slow file then
-    holds up only its own request, M9 security review 3); the lock guards only the
+    holds up only its own request); the lock guards only the
     profile cache and the remembered settings.
     """
 
@@ -235,7 +235,7 @@ class SettingsGuard:
     # Project ids registered when the proxy started (None: not known, nothing marked).
     known_at_start: frozenset[str] | None = None
     # Registered at start, but their settings could not be read then: like a new project,
-    # nothing earlier to compare with, so their approvals are marked too (review 3, 4).
+    # nothing earlier to compare with, so their approvals are marked too.
     unrecorded_at_start: frozenset[str] = frozenset()
     # The last parsed profile per path, with the hash of its content: a request does not
     # parse an unchanged profile again, and a file rewritten in a loop keeps one entry.

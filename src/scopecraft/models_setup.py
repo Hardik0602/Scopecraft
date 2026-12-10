@@ -1,4 +1,4 @@
-"""First-time settings and the three model names (`scopecraft setup`, `scopecraft models`; D23).
+"""First-time settings and the three model names (`scopecraft setup`, `scopecraft models`).
 
 * `create_global_config` writes `~/.scopecraft/config.yaml` from the packaged template with
   the release and model ids filled in, and copies the redaction template if it is missing.

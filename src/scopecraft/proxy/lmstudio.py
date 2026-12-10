@@ -1,4 +1,4 @@
-"""Loading and swapping the local models in LM Studio (M10b, D23).
+"""Loading and swapping the local models in LM Studio.
 
 A 24 GB Mac holds Gemma 4 26B (15.6 GB) or Qwen2.5 Coder 14B (8.3 GB), not both, and
 LM Studio does not unload one model to load another: it refuses the load ("insufficient
@@ -20,7 +20,7 @@ Hidden agents (title, summary, compaction, sub-agents) ask for the `loaded` mode
 now, else the main one), so they never cause a swap of their own.
 
 It talks to LM Studio's native REST API (`/api/v1/models`, `/models/load`,
-`/models/unload`, measured in the M10b spike): loading a model that is already loaded
+`/models/unload`): loading a model that is already loaded
 would make a second instance (`<key>:2`), so the list is always read first. Without that
 API (an older LM Studio), management turns itself off and requests go through as before.
 Nothing here sends or logs prompt content.
@@ -133,7 +133,7 @@ class ModelManager:
         self._preferred: str | None = None  # the model asked for most recently
         self._wakeups: set[asyncio.Task[None]] = set()  # kept so they are not collected
         # How many unloads the proxy has started. A background request that fails after
-        # this changed may have been ended by a swap (security review of 39eda70).
+        # this changed may have been ended by a swap.
         self.unloads = 0
 
     async def aclose(self) -> None:
@@ -179,9 +179,9 @@ class ModelManager:
         """Make sure `model` is loaded, then count this request as using it.
 
         A `follower` (a hidden agent's `loaded` request: title, summary) is not counted:
-        a swap never waits for it, and unloading its model just ends it. In the M10b
-        user check a title request on a thinking model ran for over two minutes and held
-        up the user's switch to the other model.
+        a swap never waits for it, and unloading its model just ends it. A title request
+        on a thinking model can run for minutes, and must not hold up the user's switch
+        to the other model.
 
         Raises UpstreamError when LM Studio cannot be reached or cannot load it.
         """
@@ -223,8 +223,7 @@ class ModelManager:
 
         def release() -> None:
             # May run outside the event loop (Starlette runs a plain background function
-            # in a worker thread), so the count and the wake-up go through the loop
-            # (M10 security review, finding 1).
+            # in a worker thread), so the count and the wake-up go through the loop.
             def done() -> None:
                 self._in_use[model] -= 1
                 task = loop.create_task(self._notify())

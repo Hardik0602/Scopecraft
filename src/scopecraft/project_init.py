@@ -1,4 +1,4 @@
-"""What `scopecraft init` does, without the questions (guide 7.8).
+"""What `scopecraft init` does, without the questions.
 
 `initialize()` takes the user's answers and:
 

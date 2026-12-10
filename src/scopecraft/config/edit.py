@@ -1,4 +1,4 @@
-"""Change a few values in the global config file without losing its comments (D23).
+"""Change a few values in the global config file without losing its comments.
 
 PyYAML cannot write a file back with its comments, so `set_values` edits the text line
 by line: it finds `<section>:` at the start of a line, then `<key>:` one indent level

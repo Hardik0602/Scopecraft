@@ -1,4 +1,4 @@
-"""The mind map's graph, built from the state entries (guide 7.7).
+"""The mind map's graph, built from the state entries.
 
 Shape: one central project node; one branch per entry type (always all five, in a
 fixed order, so the map keeps its layout as it grows); each entry under its type's

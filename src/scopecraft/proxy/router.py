@@ -1,4 +1,4 @@
-"""Project identification and routing for proxy requests (guide 6a, 7.4).
+"""Project identification and routing for proxy requests.
 
 Every request is matched to a project before any routing decision. The project
 id comes from the URL (`/p/<projectId>/v1/...`); requests without it are served
@@ -7,7 +7,7 @@ change takes effect on the next request without a proxy restart.
 
 The request context records whether cloud is allowed and, if not, why, as a
 short code that is safe to log and to return in a response header.
-`decide_route` then applies the routing rules (guide 7.4) to the request body:
+`decide_route` then applies the routing rules to the request body:
 
 * `user_request`: the latest user message starts with the `/cloud` marker;
 * `context_overflow`: the estimated prompt is larger than `local.maxContextTokens`;
@@ -17,7 +17,7 @@ short code that is safe to log and to return in a response header.
   the decision only says whether that fallback is possible.
 
 Content triggers read the latest user message only, never the system prompt,
-tool output or earlier history (Q3). The marker is removed from every user
+tool output or earlier history. The marker is removed from every user
 message before the body goes anywhere.
 
 When the cloud is chosen but blocked, an explicit or unavoidable trigger
@@ -80,7 +80,7 @@ def cloud_block_code(global_config: GlobalConfig, project: ProjectContext) -> st
     """Return "" if cloud use is allowed for this project, else the reason code.
 
     Cloud needs all three: the project was identified, `cloud.enabled` is true,
-    and the project's `allowCloud` is true (guide §6 merge rules), and one of the
+    and the project's `allowCloud` is true, and one of the
     configured cloud models is in the project's `allowedCloudModels`. When several
     fail, the project problem is reported first, because it is the one the user
     most likely needs to fix.
@@ -113,14 +113,14 @@ def identify_request(
     return RequestContext(project=project, cloud_allowed=not code, cloud_block_code=code)
 
 
-# --- routing rules (guide 7.4) -------------------------------------------------------
+# --- routing rules -------------------------------------------------------
 
 #: A latest user message starting with this word asks for the cloud (`user_request`).
 CLOUD_MARKER = "/cloud"
 _MARKER_RE = re.compile(r"^(\s*)" + re.escape(CLOUD_MARKER) + r"(?:\s+|$)")
 
 #: A chat message starting with this gets the model settings from the proxy itself, with
-#: no model call (D23). Not `/models`: OpenCode may use that name for its own command.
+#: no model call. Not `/models`: OpenCode may use that name for its own command.
 MODELS_MARKER = "/sc-models"
 _MODELS_RE = re.compile(r"^\s*" + re.escape(MODELS_MARKER) + r"(?:\s|$)")
 
@@ -277,10 +277,10 @@ def decide_route(
     then blocked with `cloud_no_key`, like any other block.
 
     `background` marks a hidden agent's request (title, summary, compaction: the
-    `loaded` model, M10b). It carries the user's latest message, but `/cloud` and the
+    `loaded` model). It carries the user's latest message, but `/cloud` and the
     complex-architecture keywords are the user's wish for *their* request, so here they
     are ignored (the marker is still removed); only the size rule can choose the cloud,
-    with the usual redaction and approval (D23, user decision 2026-12-06).
+    with the usual redaction and approval.
     """
     cloud = global_config.cloud
     enabled = set(cloud.triggers)
@@ -311,7 +311,7 @@ def decide_route(
         trigger = "complex_architecture"
 
     # A background request (title, summary, ...) never falls back to the cloud: decided
-    # here, not only by the caller (security review of a44c35e..d29465d, finding 3).
+    # here, not only by the caller.
     on_local_error = "local_error" in enabled and not block and not background
 
     def decision(route: Route, *, refuse: bool = False, message: str = "") -> RouteDecision:

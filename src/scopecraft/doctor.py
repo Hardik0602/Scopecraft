@@ -2,9 +2,9 @@
 
 Covers: Python version, global config, git, the local model server, the cloud
 key variable (name only), the redaction profile, the current project, the
-project registry (M1), vault freshness (M2), the search index (M3) and proxy
-status (M4), the cloud provider through the proxy (M6), and the project's OpenCode
-setup and redaction-map git-ignore check (M8).
+project registry, vault freshness, the search index and proxy
+status, the cloud provider through the proxy, and the project's OpenCode
+setup and redaction-map git-ignore check.
 
 Doctor never reads the value of the cloud key variable; it only checks that a
 variable with that name exists in the environment.
@@ -232,7 +232,7 @@ def check_local_server(config: GlobalConfig, http_client: httpx.Client | None = 
 
 
 def check_second_model(config: GlobalConfig, http_client: httpx.Client | None = None) -> Check:
-    """Is `local.secondModel` served? Only run when one is set (D23). The loaded context
+    """Is `local.secondModel` served? Only run when one is set. The loaded context
     is not checked: LM Studio may load it on first use, with its saved default."""
     name = "second local model"
     model = config.local.second_model
@@ -398,7 +398,7 @@ def _proxy_base(config: GlobalConfig) -> str:
 def check_cloud(config: GlobalConfig, http_client: httpx.Client | None = None) -> Check:
     """Ask the running proxy about the cloud (`GET /cloud/status`).
 
-    Only the proxy may talk to the cloud provider (guide §2 rule 3), so doctor
+    Only the proxy may talk to the cloud provider, so doctor
     does not call it: the proxy lists the provider's models (`GET /models`, no
     prompt content) and reports whether its own terminal has the key, which is
     what matters, since the key lives only there. Each configured model
@@ -735,10 +735,10 @@ def check_project_and_profile(config: GlobalConfig, project_dir: Path) -> list[C
 def check_redaction_map(
     effective: EffectiveConfig, *, sync_reason: Callable[[Path], str | None] = cloud_sync_reason
 ) -> Check:
-    """The proxy blocks the cloud route while the map could be committed (M6); say so
+    """The proxy blocks the cloud route while the map could be committed; say so
     here, before a `/cloud` request fails. A map in a cloud-synced folder (the project
     under an iCloud-synced ~/Desktop, say) is only warned about: the project's own code
-    is synced there too (M9 security review 5)."""
+    is synced there too."""
     name = "redaction map"
     path = effective.redaction_map
     if path is None:
@@ -802,7 +802,7 @@ def _offered_models(root: Path, provider_id: str) -> tuple[list[str], list[str],
     """Run `opencode models` in the project: (models listed, failures, warnings).
 
     It shows what OpenCode really offers after merging the user's global config, which
-    can override the project's provider deny (A3), so it is the check that matters.
+    can override the project's provider deny, so it is the check that matters.
     """
     program = find_opencode()
     if program is None:

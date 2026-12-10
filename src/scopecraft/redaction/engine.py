@@ -6,7 +6,7 @@ Three layers:
 * `redact_payload` walks an OpenAI chat request body by position (system, user and
   assistant history, content parts, tool calls, tool results, tool definitions),
   then runs the second-pass secrets scan on every string it would send.
-* `redact_for_cloud` is the entry point for the proxy's cloud route (M6): it checks
+* `redact_for_cloud` is the entry point for the proxy's cloud route: it checks
   the project, loads its profile and map, redacts, and saves the map.
 
 Everything fails closed: any error becomes `RedactionBlocked` with a short reason
@@ -537,7 +537,7 @@ def _flag(value: Any, _v: _Visitor) -> Any:
 
 
 def _drop(_value: Any, _v: _Visitor) -> Any:
-    """The request's `model`: the proxy chooses the cloud model (M6), so it is not sent."""
+    """The request's `model`: the proxy chooses the cloud model, so it is not sent."""
     return _DROP
 
 
@@ -581,7 +581,7 @@ def _located(exc: RedactionBlocked, what: str, index: int, item: Any) -> Redacti
     """Say where placeholder-shaped text was found: list position and message role.
 
     Only the position and a role from the fixed set are added, never text. Without
-    it the user cannot tell which part of a request holds the text (M6: it was the
+    it the user cannot tell which part of a request holds the text (for example the
     AGENTS.md example placeholders in OpenCode's system prompt).
     """
     if exc.reason != REASON_PLACEHOLDER_IN_INPUT or exc.located:
@@ -822,7 +822,7 @@ class RedactionResult:
     mapping: RedactionMap
     counts: dict[str, int] = field(default_factory=dict)  # distinct placeholders per kind
     # The profile this request was redacted with (None: built-in rules only). The proxy
-    # judges this one, not another read of the file (M9 security review, finding 1).
+    # judges this one, not another read of the file.
     profile: RedactionProfile | None = None
 
 

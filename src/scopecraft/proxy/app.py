@@ -1,4 +1,4 @@
-"""The proxy's HTTP app: OpenAI-compatible endpoints per project (guide 6a, 7.3).
+"""The proxy's HTTP app: OpenAI-compatible endpoints per project.
 
 Endpoints:
 
@@ -13,7 +13,7 @@ loopback address (or the configured listen host), which stops a web page from
 reaching the proxy through DNS rebinding; and when `proxy.localToken` is set,
 the `X-Scopecraft-Token` header must match it (not needed for `/health`).
 
-M4 serves every chat request with the local model. Responses carry
+Responses carry
 `X-Scopecraft-Route` and `X-Scopecraft-Cloud` headers so the cloud decision is
 visible, and each request writes one metadata-only log line.
 """
@@ -76,7 +76,7 @@ from scopecraft.proxy.upstream import (
 from scopecraft.proxy.upstream import prepare_local_request as prepare
 from scopecraft.util.logging import FieldValue, log_event
 
-#: A background request's second chance (D24): given LM Studio's refusal, the request to
+#: A background request's second chance: given LM Studio's refusal, the request to
 #: send without `local.backgroundRequest` (or None: not a refusal of those fields), and
 #: what to call when that request was accepted.
 _Retry = tuple[
@@ -91,7 +91,7 @@ TRIGGER_HEADER = "X-Scopecraft-Trigger"
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
-#: FastAPI's built-in OpenTelemetry, all off (M9 dependency audit). Its spans and logs
+#: FastAPI's built-in OpenTelemetry, all off. Its spans and logs
 #: would hold request paths and exception messages, and `FASTAPI_OTEL_AUTO_CONFIGURE`
 #: in the environment would add exporters; an explicit setting overrides that variable.
 NO_TELEMETRY: TelemetryConfig = {
@@ -182,22 +182,22 @@ def create_app(
     that passes a `transport` (a fake LM Studio for chat requests) gets model loading
     turned off unless it passes its own `local_models` manager.
     `front_ends` is called once at start-up, on the event loop, to register the
-    approval front end (`proxy start` passes the terminal one, the only one since M12).
+    approval front end (`proxy start` passes the terminal one, the only one).
     """
     local_client = LocalClient(config.local, transport=transport)
-    if local_models is None:  # loads and swaps local models (M10b)
+    if local_models is None:  # loads and swaps local models
         local_models = ModelManager(
             config.local, transport=transport, enabled=False if transport is not None else None
         )
     runtime = cloud if cloud is not None else CloudRuntime.build(config)
-    try:  # projects registered later are marked in their approvals (M9 review, finding 2)
+    try:  # projects registered later are marked in their approvals
         registered = load_registry(registry)
     except RegistryError:
         registered = {}  # unreadable: every project counts as new and is marked
     runtime.settings.known_at_start = frozenset(registered)
     # Record every registered project's settings now, not at its first request: a change
-    # made between start and that request is then compared too (M9 security review 2,
-    # finding 2). One broken project must not stop the proxy; it is judged when used.
+    # made between start and that request is then compared too. One broken project must
+    # not stop the proxy; it is judged when used.
     unrecorded: set[str] = set()
     for known_id in sorted(registered):
         try:
@@ -212,7 +212,7 @@ def create_app(
     token = config.proxy.local_token.encode()
     strip_blocks = config.local.strip_leading_blocks
     # Models that refused `local.backgroundRequest` once: their background requests go
-    # without it until the proxy restarts (D24). Model ids only, never content.
+    # without it until the proxy restarts. Model ids only, never content.
     background_refused: set[str] = set()
 
     @asynccontextmanager
@@ -254,7 +254,7 @@ def create_app(
 
     def identify(project_id: str | None) -> RequestContext:
         """The request's project, with the cloud blocked when its safety settings got
-        weaker since the proxy first saw it (threat review F2)."""
+        weaker since the proxy first saw it."""
         ctx = identify_request(config, project_id, registry=registry)
         # Checked even while the cloud is blocked, so the first settings seen are
         # remembered (a project first seen with allowCloud: false stays that way).
@@ -269,7 +269,7 @@ def create_app(
         )
 
     def cross_site(request: Request, endpoint: str) -> Response | None:
-        """Refuse a POST a web page could have sent (guide 7.3; M6 security review).
+        """Refuse a POST a web page could have sent.
 
         A page can send a `text/plain` POST to 127.0.0.1 without a CORS preflight,
         and it passes the Host check. Agents send `application/json` and either no
@@ -330,7 +330,7 @@ def create_app(
         if (problem := guard(request, "models")) is not None:
             return problem
         # The same identification as chat requests, so the header reports a
-        # settings_weakened block too (M9 security review 4, finding 3).
+        # settings_weakened block too.
         ctx = await asyncio.to_thread(identify, project_id)
         ids = [config.local.model]
         if config.local.second_model is not None:
@@ -345,7 +345,7 @@ def create_app(
         if (problem := cross_site(request, "chat")) is not None:
             return problem
         # identify() reads project.json and the profile: off the event loop, so a slow
-        # or odd file cannot stall every other request (M9 security review 2, finding 1).
+        # or odd file cannot stall every other request.
         ctx = await asyncio.to_thread(identify, project_id)
         headers = _route_headers(ctx)
 
@@ -368,10 +368,10 @@ def create_app(
             log_event("request", **meta, status=400, error=None, latency_ms=_ms_since(start))
             return _error(400, problem_text, "bad_body", headers)
 
-        # A hidden agent's request (title, summary, compaction) asks for `loaded` (M10b).
+        # A hidden agent's request (title, summary, compaction) asks for `loaded`.
         background = requested_slot(body) == "loaded"
         if asks_models_info(body) and not background:
-            # The proxy answers by itself: no model call, nothing sent anywhere (D23).
+            # The proxy answers by itself: no model call, nothing sent anywhere.
             text = models_info_text(
                 config,
                 cloud_allowed=ctx.cloud_allowed,
@@ -438,7 +438,7 @@ def create_app(
                 headers,
             )
         # Background requests (title, summary, compaction) get `local.backgroundRequest`
-        # over the agent's own fields, e.g. no thinking (D24); `plain` is the same request
+        # over the agent's own fields, e.g. no thinking; `plain` is the same request
         # without them, sent once if the model refuses them.
         fields = config.local.background_request if follower else {}
         if fields and model in background_refused:
@@ -460,7 +460,7 @@ def create_app(
             # refused field. Asking again would make LM Studio load our model back on
             # demand, and the chat's own model would no longer fit. `wanted()` alone is
             # not enough: with several chats, the model asked for last need not be the
-            # one being swapped in (security reviews of 3743eb8 and 39eda70).
+            # one being swapped in.
             if local_models.unloads != unloads_before:
                 return None
             if local_models.wanted() not in (None, retry_model):
@@ -508,7 +508,7 @@ def create_app(
 
         # A hidden agent's request (title, summary, compaction) never escalates on a local
         # failure: unloading its model during a swap the proxy itself started would
-        # otherwise turn a title into a cloud request (M10 security review, finding 2).
+        # otherwise turn a title into a cloud request.
         fallback = decision.cloud_on_local_error and not follower
         # Load the model (or swap it in) first; a load failure is a local failure.
         try:
@@ -636,7 +636,7 @@ def create_app(
                 }
                 yield f"data: {json.dumps(event)}\n\n"
             finally:
-                lease.release()  # first: a cancelled aclose() must not skip it (review)
+                lease.release()  # first: a cancelled aclose() must not skip it
                 await upstream.aclose()
                 log_event(
                     "request" if error is None else "stream_error",
@@ -693,7 +693,7 @@ def create_app(
 
 
 class ContainErrors:
-    """No unexpected exception leaves the proxy app (M9 log review).
+    """No unexpected exception leaves the proxy app.
 
     An exception that escapes an ASGI app is printed by uvicorn to stderr with its
     traceback and message, and a message can carry request text (a pydantic error
@@ -785,7 +785,7 @@ def _line_has_answer(line: str) -> bool:
     try:
         event = json.loads(data)
     except ValueError:
-        return True  # not ours to judge; relay it as the M4 proxy did
+        return True  # not ours to judge; relay it unchanged
     return isinstance(event, dict) and has_answer(event)
 
 

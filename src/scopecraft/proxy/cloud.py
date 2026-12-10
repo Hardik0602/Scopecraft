@@ -1,4 +1,4 @@
-"""Redaction glue for the cloud route (guide 7.4a, 7.6).
+"""Redaction glue for the cloud route.
 
 Between the routing decision and the cloud client, a request goes through:
 
@@ -7,19 +7,19 @@ Between the routing decision and the cloud client, a request goes through:
    does not ignore it, it could be committed, so the cloud route is blocked
    (`redaction_map_not_ignored`) until it is ignored. Outside a git tree there
    is nothing to check.
-2. `redact_for_cloud` (M5): every message part, tool call, tool result and tool
+2. `redact_for_cloud`: every message part, tool call, tool result and tool
    definition is redacted, the map is saved, and the second secrets pass runs.
    It takes a blocking file lock, so it runs in a worker thread, with the wait
    bounded by `redaction.mapLockTimeoutSeconds`.
 3. The prompt is sized: characters / 4, times `cloud.tokenEstimateFactor`
    (default 1.0: chars/4 was 16% to 21% high for real agent requests and 8% to
-   18% low for plain prose, M6). That is what
+   18% low for plain prose). That is what
    the limiter checks and reserves. The requested answer length is left as the
    agent sent it: Groq does not reserve `max_tokens` against its per-minute
-   limit, it counts the tokens used (M6 spike), and the reservation is
+   limit, it counts the tokens used, and the reservation is
    corrected to the provider's usage afterwards.
 4. A digest of the project id and the redacted payload identifies the request
-   for approval and its de-duplication (Q7).
+   for approval and its de-duplication.
 
 Replies come back through `restore_reply` (non-streamed) or `StreamRestorer`
 (streamed). Only placeholders this request sent are restored; any other one
@@ -94,9 +94,9 @@ def check_map_inside_project(effective: EffectiveConfig) -> None:
 
     The map holds every confidential original seen in the project, in plain text. The
     agent can edit `redactionMapPath` in project.json; without this it could move the map
-    into a cloud-synced folder or anywhere else it can read (M9 security review 4,
-    finding 2). A `.scopecraft` folder that is itself a link is refused too (review 5,
-    finding 1). `scopecraft init` writes `./.scopecraft/redaction.map.json`.
+    into a cloud-synced folder or anywhere else it can read. A `.scopecraft` folder that
+    is itself a link is refused too. `scopecraft init` writes
+    `./.scopecraft/redaction.map.json`.
     `redact_for_cloud` checks again under the map lock, right before writing.
     """
     path = effective.redaction_map
@@ -109,7 +109,7 @@ def check_map_inside_project(effective: EffectiveConfig) -> None:
         inside = False
     else:
         # `.scopecraft` itself must not be a link: the map would resolve to wherever it
-        # points and still look inside (M9 security review 5, finding 1).
+        # points and still look inside.
         inside = map_inside(path, allowed)
     if not inside:
         raise RedactionBlocked(REASON_MAP_OUTSIDE_PROJECT, map_outside_message(effective))
@@ -124,7 +124,7 @@ def scopecraft_folder_is_link(root: Path) -> bool:
 
 
 def map_outside_message(effective: EffectiveConfig) -> str:
-    """Why the map location is refused, and the fix that applies (review 6, finding 2)."""
+    """Why the map location is refused, and the fix that applies."""
     path = effective.redaction_map
     root = effective.project.root
     if root is not None and scopecraft_folder_is_link(root):
@@ -161,7 +161,7 @@ def check_map_ignored(effective: EffectiveConfig) -> None:
         raise blocked
     try:
         result = subprocess.run(
-            # The repo's own config must not start a program here (threat review F1).
+            # The repo's own config must not start a program here.
             [
                 git,
                 *childenv.PROJECT_GIT_OPTIONS,
@@ -184,7 +184,7 @@ def check_map_ignored(effective: EffectiveConfig) -> None:
 
 
 def payload_digest(project_id: str, payload: dict[str, Any], restore_key: str = "") -> str:
-    """A stable hash of one project's request (for approval de-duplication, Q7).
+    """A stable hash of one project's request (for approval de-duplication).
 
     `restore_key` is the request mapping's fingerprint: two requests that differ only
     in a secret redact to the same payload (`<SECRET_n>` is numbered per request), and
