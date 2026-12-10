@@ -28,7 +28,7 @@ def _info(**overrides: Any) -> ApprovalInfo:
     data: dict[str, Any] = {
         "project_id": "acme-widget-1a2b",
         "project_name": "Acme Widgets",
-        "models": ("openai/gpt-oss-120b",),
+        "models": ("acme/remote-large",),
         "trigger": "user_request",
         "est_tokens": 1200,
         "counts": {"TABLE": 1},

@@ -29,7 +29,8 @@ local:
   maxContextTokens: 16384
 
 cloud:
-  model: openai/gpt-oss-120b    # cloud model
+  baseUrl: https://api.cloud.example/v1
+  model: acme/remote-large    # cloud model
 """
 
 
@@ -54,9 +55,9 @@ def test_longer_value_keeps_one_space_before_the_comment() -> None:
 
 
 def test_same_key_in_another_section_is_left_alone() -> None:
-    out = set_values(SMALL, [Change("cloud", "model", "openai/gpt-oss-20b")])
+    out = set_values(SMALL, [Change("cloud", "model", "acme/remote-small")])
     assert "  model: acme/local-main        # the main model" in out
-    assert "  model: openai/gpt-oss-20b     # cloud model" in out
+    assert "  model: acme/remote-small    # cloud model" in out
 
 
 def test_missing_key_is_added_after_its_anchor() -> None:
@@ -130,12 +131,12 @@ def test_update_writes_a_private_file_and_a_backup(tmp_path: Path) -> None:
         [
             Change("local", "model", "acme/other"),
             Change("local", "secondModel", "acme/local-light", after="model"),
-            Change("cloud", "model", "openai/gpt-oss-20b"),
+            Change("cloud", "model", "acme/remote-small"),
         ],
     )
     assert config.local.model == "acme/other"
     assert config.local.second_model == "acme/local-light"
-    assert config.cloud.model == "openai/gpt-oss-20b"
+    assert config.cloud.model == "acme/remote-small"
     assert parse_global(path.read_text(), path) == config
     assert (tmp_path / "config.yaml.bak").read_text() == SMALL
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
@@ -173,20 +174,22 @@ def test_example_config_edits_cleanly(tmp_path: Path) -> None:
         [
             Change("local", "model", "acme/local-main"),
             Change("local", "secondModel", "acme/local-light", after="model"),
-            Change("cloud", "model", "openai/gpt-oss-20b"),
+            Change("cloud", "baseUrl", "https://api.cloud.example/v1"),
+            Change("cloud", "model", "acme/remote-small"),
         ],
     )
     assert (config.local.model, config.local.second_model) == (
         "acme/local-main",
         "acme/local-light",
     )
-    assert config.cloud.model == "openai/gpt-oss-20b"
-    # Only the three model lines changed; every comment is kept.
+    assert config.cloud.model == "acme/remote-small"
+    # Only the changed lines differ; every comment is kept.
     old, new = text.splitlines(), path.read_text().splitlines()
     assert len(new) == len(old)
     changed = [b for a, b in zip(old, new, strict=True) if a != b]
     assert [line.split("#")[0].strip() for line in changed] == [
         "model: acme/local-main",
         "secondModel: acme/local-light",
-        "model: openai/gpt-oss-20b",
+        "baseUrl: https://api.cloud.example/v1",
+        "model: acme/remote-small",
     ]

@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from config_fixture import with_cloud
 from scopecraft.config import registry as reg
 from scopecraft.config.models import GlobalConfig
 from scopecraft.proxy.router import (
@@ -34,7 +35,7 @@ def _project(root: Path, **overrides: Any) -> Path:
 
 
 def _config(**cloud: Any) -> GlobalConfig:
-    return GlobalConfig.model_validate({"cloud": cloud})
+    return GlobalConfig.model_validate(with_cloud({"cloud": cloud}))
 
 
 def _ctx(tmp_path: Path, config: GlobalConfig, **project: Any) -> RequestContext:

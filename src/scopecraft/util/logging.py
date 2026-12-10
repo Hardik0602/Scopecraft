@@ -70,6 +70,7 @@ VOCABULARY: Mapping[str, frozenset[str]] = {
         {
             # why cloud is blocked for a request
             "cloud_disabled",
+            "cloud_not_configured",
             "no_project_id",
             "invalid_project_id",
             "unknown_project",

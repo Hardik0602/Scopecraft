@@ -15,8 +15,8 @@ Between the routing decision and the cloud client, a request goes through:
    (default 1.0: chars/4 was 16% to 21% high for real agent requests and 8% to
    18% low for plain prose). That is what
    the limiter checks and reserves. The requested answer length is left as the
-   agent sent it: Groq does not reserve `max_tokens` against its per-minute
-   limit, it counts the tokens used, and the reservation is
+   agent sent it: providers typically count the tokens used rather than
+   reserving `max_tokens` against their per-minute limit, and the reservation is
    corrected to the provider's usage afterwards.
 4. A digest of the project id and the redacted payload identifies the request
    for approval and its de-duplication.

@@ -12,6 +12,7 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
+from config_fixture import TEST_BASE_URL, TEST_FALLBACK, TEST_MODEL
 from scopecraft import cli, models_setup
 from scopecraft.cli import app
 from scopecraft.config import registry as reg
@@ -51,7 +52,7 @@ def test_setup_asks_and_writes_a_private_config(
     isolated_env: Path, fake_servers: dict[str, object], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _terminal(monkeypatch)
-    # release, main (number 1), second (number 2), cloud (default)
+    # release, main (number 1), second (number 2), cloud address (default: none)
     result = runner.invoke(app, ["setup"], input="zurich\n1\n2\n\n")
     assert result.exit_code == 0, result.output
     assert "1. acme/local-main-26b" in result.output
@@ -59,7 +60,9 @@ def test_setup_asks_and_writes_a_private_config(
     config = load_global(path)
     assert config.instance.release == "zurich"
     assert (config.local.model, config.local.second_model) == (MAIN, LIGHT)
-    assert config.cloud.model == "openai/gpt-oss-120b"
+    # No provider is built in: without an address the cloud stays off.
+    assert not config.cloud.configured
+    assert "cloud model:        none (everything stays local)" in result.output
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
     profile = path.parent / "redaction" / "default.yaml"
@@ -73,12 +76,15 @@ def test_setup_accepts_typed_ids_and_no_second_model(
 ) -> None:
     _terminal(monkeypatch)
     fake_servers["served"] = None  # LM Studio off
-    result = runner.invoke(app, ["setup"], input="\nacme/typed-model\n-\nopenai/gpt-oss-20b\n")
+    answers = f"\nacme/typed-model\n-\n{TEST_BASE_URL}\n{TEST_FALLBACK}\n"
+    result = runner.invoke(app, ["setup"], input=answers)
     assert result.exit_code == 0, result.output
     assert "LM Studio is not answering" in result.output
     config = load_global(_config_path(isolated_env))
     assert (config.local.model, config.local.second_model) == ("acme/typed-model", None)
-    assert config.cloud.model == "openai/gpt-oss-20b"
+    assert (config.cloud.base_url, config.cloud.model) == (TEST_BASE_URL, TEST_FALLBACK)
+    assert config.cloud.provider == "api.cloud.example"  # named after the address's host
+    assert "Keychain item 'scopecraft-cloud'" in result.output  # where to put your own key
 
 
 def test_setup_asks_again_after_a_bad_answer(
@@ -90,6 +96,64 @@ def test_setup_asks_again_after_a_bad_answer(
     assert "Pick a number from 1 to 2" in result.output
     assert "has no spaces" in result.output
     assert load_global(_config_path(isolated_env)).local.model == MAIN
+
+
+def test_setup_suggests_a_model_lm_studio_serves(
+    isolated_env: Path, fake_servers: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default main model is suggested only when LM Studio serves it; otherwise
+    Return picks the first model it serves, never one that would fail to load."""
+    _terminal(monkeypatch)
+    # release, main (Return), second (none), cloud address (none)
+    result = runner.invoke(app, ["setup"], input="\n\n-\n\n")
+    assert result.exit_code == 0, result.output
+    assert f"Main local model (number or id) [{MAIN}]" in result.output
+    assert load_global(_config_path(isolated_env)).local.model == MAIN
+    assert "not served by LM Studio" not in result.output
+
+
+def test_no_local_model_is_built_in() -> None:
+    assert GlobalConfig().local.model == ""
+
+
+def test_setup_needs_a_typed_model_when_lm_studio_is_off(
+    isolated_env: Path, fake_servers: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_servers["served"] = None
+    _terminal(monkeypatch)
+    # release, main (Return: no suggestion, so it asks again), main typed, second, cloud
+    result = runner.invoke(app, ["setup"], input="\n\nacme/typed-model\n-\n\n")
+    assert result.exit_code == 0, result.output
+    assert "Pick a model: type its number from the list, or its id." in result.output
+    assert load_global(_config_path(isolated_env)).local.model == "acme/typed-model"
+
+
+def test_setup_yes_needs_main(
+    isolated_env: Path, fake_servers: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _terminal(monkeypatch, False)
+    result = runner.invoke(app, ["setup", "--yes"])
+    assert result.exit_code == 1
+    assert "no main local model given" in result.output
+    assert f"one LM Studio serves, e.g. {MAIN}, {LIGHT}" in result.output
+    assert not _config_path(isolated_env).exists()
+    fake_servers["served"] = None  # LM Studio off: the same, without a list
+    result = runner.invoke(app, ["setup", "--yes"])
+    assert result.exit_code == 1 and "Pass --main with its id (" in result.output
+    assert not _config_path(isolated_env).exists()
+
+
+def test_commands_that_need_a_main_model_say_how_to_set_one(
+    isolated_env: Path, tmp_path: Path, fake_servers: dict[str, object]
+) -> None:
+    path = _config_path(isolated_env)
+    path.parent.mkdir()
+    path.write_text("instance:\n  release: brazil\n")  # no local.model
+    for args in (["proxy", "start"], ["init", "--project-dir", str(tmp_path), "--yes"]):
+        result = runner.invoke(app, args)
+        assert result.exit_code == 1, args
+        assert "no main local model is set" in result.output
+        assert "scopecraft models set --main <id>" in result.output
 
 
 def test_setup_with_flags_needs_no_terminal(
@@ -125,6 +189,42 @@ def test_setup_refuses_an_invalid_choice_and_writes_nothing(
     assert result.exit_code == 1
     assert "secondModel must differ" in result.output
     assert not _config_path(isolated_env).exists()
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        (["--cloud", TEST_MODEL], "--cloud-url"),
+        (["--cloud-url", TEST_BASE_URL], "--cloud"),
+        (["--cloud-url", "http://api.cloud.example/v1", "--cloud", TEST_MODEL], "https"),
+        (["--no-cloud", "--cloud", TEST_MODEL], "not both"),
+    ],
+)
+def test_setup_refuses_an_incomplete_cloud_choice(
+    isolated_env: Path,
+    fake_servers: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    flags: list[str],
+    message: str,
+) -> None:
+    _terminal(monkeypatch, False)
+    result = runner.invoke(app, ["setup", "--yes", "--main", MAIN, *flags])
+    assert result.exit_code == 1
+    assert message in result.output
+    assert not _config_path(isolated_env).exists()
+
+
+def test_setup_with_your_own_cloud_provider(
+    isolated_env: Path, fake_servers: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _terminal(monkeypatch, False)
+    flags = ["--main", MAIN, "--cloud-url", TEST_BASE_URL, "--cloud", TEST_MODEL]
+    result = runner.invoke(app, ["setup", "--yes", *flags])
+    assert result.exit_code == 0, result.output
+    config = load_global(_config_path(isolated_env))
+    assert config.cloud.configured and config.cloud.models == (TEST_MODEL,)
+    assert f"cloud model:        {TEST_MODEL} at {TEST_BASE_URL}" in result.output
+    assert "test the cloud model before relying on it" in result.output
 
 
 # --- scopecraft models ------------------------------------------------------------------
@@ -164,12 +264,27 @@ def test_models_set_with_flags_updates_config_and_projects(
     assert list(models) == ["local", "local2", "loaded"]
     assert "restart the proxy" in result.output
 
-    result = runner.invoke(app, ["models", "set", "--no-second", "--cloud", "openai/gpt-oss-20b"])
+    flags = ["--no-second", "--cloud-url", TEST_BASE_URL, "--cloud", TEST_MODEL]
+    result = runner.invoke(app, ["models", "set", *flags])
     assert result.exit_code == 0, result.output
     config = load_global(path)
-    assert (config.local.second_model, config.cloud.model) == (None, "openai/gpt-oss-20b")
+    assert (config.local.second_model, config.cloud.model) == (None, TEST_MODEL)
+    assert config.cloud.base_url == TEST_BASE_URL
     models = json.loads((root / "opencode.json").read_text())["providers"]["scopecraft"]["models"]
     assert list(models) == ["local", "loaded"]
+
+    # A new model at the same provider keeps the address.
+    result = runner.invoke(app, ["models", "set", "--cloud", TEST_FALLBACK])
+    assert result.exit_code == 0, result.output
+    config = load_global(path)
+    assert (config.cloud.base_url, config.cloud.model) == (TEST_BASE_URL, TEST_FALLBACK)
+
+    # --no-cloud turns the cloud off again.
+    result = runner.invoke(app, ["models", "set", "--no-cloud"])
+    assert result.exit_code == 0, result.output
+    config = load_global(path)
+    assert (config.cloud.base_url, config.cloud.model, config.cloud.provider) == ("", "", "")
+    assert not config.cloud.configured
 
 
 def test_models_set_asks_with_current_values_as_defaults(
@@ -184,6 +299,26 @@ def test_models_set_asks_with_current_values_as_defaults(
     assert (config.local.model, config.local.second_model) == (MAIN, LIGHT)
     result = runner.invoke(app, ["models", "set"], input="\n\n\n")
     assert "No change to the models." in result.output
+
+
+def test_models_set_asks_and_enter_keeps_the_cloud_address(
+    isolated_env: Path, fake_servers: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _terminal(monkeypatch, False)
+    path = _setup(isolated_env)
+    flags = ["--cloud-url", TEST_BASE_URL, "--cloud", TEST_MODEL]
+    assert runner.invoke(app, ["models", "set", *flags]).exit_code == 0
+    _terminal(monkeypatch)
+    # main, second, cloud address (Enter keeps it), cloud model
+    result = runner.invoke(app, ["models", "set"], input=f"\n\n\n{TEST_FALLBACK}\n")
+    assert result.exit_code == 0, result.output
+    assert "Enter keeps the current one" in result.output
+    config = load_global(path)
+    assert (config.cloud.base_url, config.cloud.model) == (TEST_BASE_URL, TEST_FALLBACK)
+    # "-" for the address turns the cloud off.
+    result = runner.invoke(app, ["models", "set"], input="\n\n-\n")
+    assert result.exit_code == 0, result.output
+    assert not load_global(path).cloud.configured
 
 
 def test_models_set_prints_the_entry_for_a_file_it_cannot_update(
@@ -223,9 +358,9 @@ def test_models_show_reports_served_and_proxy_state(
     assert f"main local model:   {MAIN}  (NOT served by LM Studio)" in result.output
     assert "second local model: none" in result.output
     assert "proxy: not running" in result.output
-    fake_servers["running"] = ModelChoice(MAIN, None, "openai/gpt-oss-120b")
+    fake_servers["running"] = ModelChoice(MAIN, None, None)
     assert "proxy: running with these models" in runner.invoke(app, ["models", "show"]).output
-    fake_servers["running"] = ModelChoice("acme/old", None, "openai/gpt-oss-120b")
+    fake_servers["running"] = ModelChoice("acme/old", None, None)
     assert "restart it" in runner.invoke(app, ["models", "show"]).output
 
 
@@ -252,16 +387,16 @@ def test_running_models_reads_the_proxy_status() -> None:
         assert request.url.path == "/cloud/status"
         return httpx.Response(
             200,
-            json={"models": ["openai/gpt-oss-120b"], "localModels": {"main": MAIN, "second": None}},
+            json={"models": ["acme/remote-large"], "localModels": {"main": MAIN, "second": None}},
         )
 
     with httpx.Client(transport=httpx.MockTransport(proxy)) as client:
         assert running_models(GlobalConfig(), client) == ModelChoice(
-            MAIN, None, "openai/gpt-oss-120b"
+            MAIN, None, "acme/remote-large"
         )
 
     def old_proxy(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"models": ["openai/gpt-oss-120b"]})
+        return httpx.Response(200, json={"models": ["acme/remote-large"]})
 
     with httpx.Client(transport=httpx.MockTransport(old_proxy)) as client:
         assert running_models(GlobalConfig(), client) is None

@@ -30,8 +30,8 @@ pytestmark = pytest.mark.anyio
 
 BASE = "http://127.0.0.1:8787"
 FAKE_KEY = "gsk_FAKE0000000000000000000000000000000000000000000000000"
-CLOUD_BASE = "https://api.groq.example/openai/v1"
-MAIN, FB1 = "openai/gpt-oss-120b", "openai/gpt-oss-20b"
+CLOUD_BASE = "https://api.cloud.example/v1"
+MAIN, FB1 = "acme/remote-large", "acme/remote-small"
 NO_CLOUD_ID = "globex-hr-9z9z"
 CONFIDENTIAL = (
     "Fix x_acme_widget_order.u_acme_priority for Project Bluebird on acme-dev.service-now.example"
@@ -199,7 +199,7 @@ def make(tmp_path: Path, log_stream: io.StringIO) -> Callable[..., Proxy]:
         profile_path = tmp_path / "profiles" / "default.yaml"
         profile_path.parent.mkdir(parents=True, exist_ok=True)
         profile_path.write_text(profile)
-        cloud_cfg = {"baseUrl": CLOUD_BASE, "fallbackModels": [FB1], **(cloud or {})}
+        cloud_cfg = {"baseUrl": CLOUD_BASE, "model": MAIN, "fallbackModels": [FB1], **(cloud or {})}
         cfg = GlobalConfig.model_validate(
             {"cloud": cloud_cfg, "redaction": {"defaultProfile": str(profile_path)}}
         )
@@ -826,7 +826,7 @@ async def test_cloud_works_with_the_agents_template_as_system_prompt(
 
 def test_agents_template_stays_small() -> None:
     # It is sent with every request: at 16 KB (~4,000 tokens) the first OpenCode
-    # request did not fit Groq's free 8,000 tokens a minute (M6 Mac check, Q9).
+    # request did not fit a free plan's 8,000 tokens a minute (M6 Mac check, Q9).
     assert len(TEMPLATE_AGENTS.read_bytes()) <= 7000
 
 
@@ -867,8 +867,8 @@ async def test_requests_differing_only_in_a_secret_are_not_joined(
     make: Callable[..., Proxy],
 ) -> None:
     proxy = make(answer=None, cloud_handlers=[ok_cloud("Rotate <SECRET_1> now.")])
-    first = _chat('/cloud why does GROQ_API_KEY="gsk_FAKE' + "a" * 48 + '" fail?')
-    second = _chat('/cloud why does GROQ_API_KEY="gsk_FAKE' + "b" * 48 + '" fail?')
+    first = _chat('/cloud why does SCOPECRAFT_CLOUD_API_KEY="gsk_FAKE' + "a" * 48 + '" fail?')
+    second = _chat('/cloud why does SCOPECRAFT_CLOUD_API_KEY="gsk_FAKE' + "b" * 48 + '" fail?')
     async with proxy.client() as c:
         t1 = asyncio.create_task(c.post(_url(), json=first))
         while len(proxy.approver.asked) < 1:

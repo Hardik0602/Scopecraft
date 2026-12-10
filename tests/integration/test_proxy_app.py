@@ -13,6 +13,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from config_fixture import with_cloud, with_local
 from scopecraft.config import registry as reg
 from scopecraft.config.models import GlobalConfig
 from scopecraft.proxy.app import CLOUD_HEADER, ROUTE_HEADER, TOKEN_HEADER, create_app
@@ -150,7 +151,7 @@ def make_client(
         data.setdefault(
             "cloud", {"triggers": ["user_request", "context_overflow", "complex_architecture"]}
         )
-        cfg = GlobalConfig.model_validate(data)
+        cfg = GlobalConfig.model_validate(with_local(with_cloud(data), MODEL))
         # A fake key keeps cloud "allowed" in the headers; any cloud call fails the test.
         cloud = CloudRuntime.build(
             cfg, key=FAKE_CLOUD_KEY, transport=httpx.MockTransport(_no_cloud_call)
@@ -622,7 +623,7 @@ def test_sc_models_is_answered_by_the_proxy_without_any_model_call(
     assert response.status_code == 200
     assert response.headers[ROUTE_HEADER] == "proxy"
     text = response.json()["choices"][0]["message"]["content"]
-    assert MODEL in text and SECOND in text and "openai/gpt-oss-120b" in text
+    assert MODEL in text and SECOND in text and "acme/remote-large" in text
     assert "scopecraft models set" in text
     assert "allowed for this project" in text
     assert SECRET_PROMPT not in text
@@ -689,3 +690,12 @@ def test_sc_models_never_claims_approval_when_it_is_off(make_client: MakeClient)
     content = text["message"]["content"]
     assert "WITHOUT approval" in content
     assert "after your approval" not in content
+
+
+def test_sc_models_says_when_no_cloud_provider_is_set_up() -> None:
+    from scopecraft.proxy.models_info import models_info_text
+
+    text = models_info_text(
+        GlobalConfig(), cloud_allowed=False, block_code="cloud_not_configured", key_present=False
+    )
+    assert "- Cloud model: none; cloud not set up, so everything stays local" in text

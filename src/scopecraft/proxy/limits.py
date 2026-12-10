@@ -1,7 +1,7 @@
 """Cloud request and token limits.
 
-The cloud provider's free plan caps requests per minute, tokens per minute and
-tokens per day (Groq: 30 RPM, 8,000 TPM, 200,000 a day for `gpt-oss-120b`).
+Cloud providers cap requests per minute, tokens per minute and tokens per day,
+and the limits differ by provider and plan (set them in `cloud.max...`).
 The proxy keeps under the configured limits itself instead of learning about
 them from HTTP 429s:
 
@@ -14,12 +14,11 @@ them from HTTP 429s:
 * `hold` pauses every send after a 429 with `Retry-After`.
 
 All three limits are sliding windows over past sends (60 seconds, and 24 hours
-for the daily one). Groq refills its limits continuously rather than per
-calendar day (measured: its daily request limit gives one request back every
-86.4 s, its minute limit about 133 tokens a second). A sliding window never
-allows more than the limit in any window, so it stays within what such a
-refilling limit allows. A token bucket was not used for the minute limits: a
-full bucket plus its refill could pass twice the limit in one window.
+for the daily one). Providers often refill their limits continuously rather
+than per calendar day. A sliding window never allows more than the limit in any
+window, so it stays within what such a refilling limit allows. A token bucket was
+not used for the minute limits: a full bucket plus its refill could pass twice the
+limit in one window.
 
 Usage lives in memory only and starts at 0 when the proxy restarts. Nothing
 here sees request content; it only counts.

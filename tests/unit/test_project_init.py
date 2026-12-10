@@ -124,13 +124,13 @@ def test_rerun_keeps_state_and_unknown_settings(tmp_path: Path) -> None:
     root = _root(tmp_path)
     _init(config, root)
     data = json.loads((root / ".scopecraft" / "project.json").read_text())
-    data["allowedCloudModels"] = ["openai/gpt-oss-120b"]
+    data["allowedCloudModels"] = ["acme/remote-large"]
     (root / ".scopecraft" / "project.json").write_text(json.dumps(data))
     StateStore(root / ".scopecraft" / "state.json").append(
         validate_new({"type": "decision", "summary": "Keep"})
     )
     result = _init(config, root)
-    assert result.project.allowed_cloud_models == ["openai/gpt-oss-120b"]
+    assert result.project.allowed_cloud_models == ["acme/remote-large"]
     assert len(StateStore(root / ".scopecraft" / "state.json").read()) == 1
     assert result.map.entries == 1
 

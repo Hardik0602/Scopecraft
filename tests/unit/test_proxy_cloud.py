@@ -106,7 +106,7 @@ def test_prepare_redacts_sizes_and_digests(eff: EffectiveConfig) -> None:
     for original in ("x_acme_widget_order", "acme-dev.service-now.example", "Acme Widgets"):
         assert original not in wire
     assert "model" not in prepared.payload
-    # The agent's answer length passes unchanged (Groq does not reserve max_tokens).
+    # The agent's answer length passes unchanged (providers count tokens used, not max_tokens).
     assert prepared.payload["max_completion_tokens"] == 32000
     raw = estimate_prompt_tokens(prepared.payload)
     assert prepared.est_tokens == math.ceil(raw * 1.0)  # default factor
@@ -139,7 +139,7 @@ def test_same_payload_same_digest_other_project_other_digest(eff: EffectiveConfi
 
 
 def test_secret_never_reaches_the_payload_or_the_map(eff: EffectiveConfig) -> None:
-    prepared = prepare_sync(_body(f'GROQ_API_KEY="{SECRET}" fails'), eff)
+    prepared = prepare_sync(_body(f'SCOPECRAFT_CLOUD_API_KEY="{SECRET}" fails'), eff)
     assert SECRET not in json.dumps(prepared.payload)
     assert eff.redaction_map is not None and SECRET not in eff.redaction_map.read_text()
     assert prepared.mapping.original_for("<SECRET_1>") == SECRET
@@ -329,7 +329,7 @@ def test_requests_differing_only_in_a_secret_get_different_digests(eff: Effectiv
     # the same payload; sharing one digest would replay the first request's reply,
     # restored with its secret, to the second session.
     def body(secret: str) -> dict[str, Any]:
-        return _body(f'GROQ_API_KEY="{secret}" fails on x_acme_widget_order')
+        return _body(f'SCOPECRAFT_CLOUD_API_KEY="{secret}" fails on x_acme_widget_order')
 
     a = prepare_sync(body("gsk_FAKE" + "a" * 48), eff)
     b = prepare_sync(body("gsk_FAKE" + "b" * 48), eff)

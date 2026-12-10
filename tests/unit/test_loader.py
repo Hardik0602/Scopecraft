@@ -9,7 +9,7 @@ import pytest
 from scopecraft.config.loader import ConfigError, load_global, parse_global
 from scopecraft.util import paths
 
-FAKE_GROQ_KEY = "gsk_FAKE00000000000000000000000000000000000000000000000000"
+FAKE_GSK_KEY = "gsk_FAKE00000000000000000000000000000000000000000000000000"
 
 
 def _write(tmp_path: Path, text: str) -> Path:
@@ -99,14 +99,14 @@ def test_list_index_in_path(tmp_path: Path) -> None:
 
 
 def test_literal_key_is_rejected_without_echo(tmp_path: Path) -> None:
-    path = _write(tmp_path, f"cloud:\n  apiKeyEnv: {FAKE_GROQ_KEY}\n")
+    path = _write(tmp_path, f"cloud:\n  apiKeyEnv: {FAKE_GSK_KEY}\n")
     with pytest.raises(ConfigError) as exc:
         load_global(path)
     message = str(exc.value)
     assert "cloud.apiKeyEnv" in message
     assert "literal secret" in message
     assert "rotate" in message
-    assert FAKE_GROQ_KEY not in message
+    assert FAKE_GSK_KEY not in message
     assert "FAKE000" not in message
 
 

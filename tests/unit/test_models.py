@@ -9,6 +9,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
+from config_fixture import with_cloud
 from scopecraft.config.models import (
     ALLOW_NON_LOOPBACK,
     GlobalConfig,
@@ -19,7 +20,7 @@ from scopecraft.config.models import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-FAKE_GROQ_KEY = "gsk_FAKE00000000000000000000000000000000000000000000000000"
+FAKE_GSK_KEY = "gsk_FAKE00000000000000000000000000000000000000000000000000"
 
 
 def _global(data: dict[str, Any], **context: Any) -> GlobalConfig:
@@ -112,12 +113,14 @@ def test_bad_regex_pattern_is_rejected() -> None:
     assert "[1]" in str(exc.value)
 
 
-@pytest.mark.parametrize("name", ["GROQ_API_KEY", "MY_KEY_2", "_x"])
+@pytest.mark.parametrize("name", ["SCOPECRAFT_CLOUD_API_KEY", "MY_KEY_2", "_x"])
 def test_api_key_env_accepts_variable_names(name: str) -> None:
     assert _global({"cloud": {"apiKeyEnv": name}}).cloud.api_key_env == name
 
 
-@pytest.mark.parametrize("value", ["", "GROQ API KEY", "1KEY", "$GROQ_API_KEY", "a" * 65])
+@pytest.mark.parametrize(
+    "value", ["", "CLOUD API KEY", "1KEY", "$SCOPECRAFT_CLOUD_API_KEY", "a" * 65]
+)
 def test_api_key_env_rejects_non_names(value: str) -> None:
     with pytest.raises(ValidationError) as exc:
         _global({"cloud": {"apiKeyEnv": value}})
@@ -126,23 +129,23 @@ def test_api_key_env_rejects_non_names(value: str) -> None:
 
 def test_literal_key_in_api_key_env_is_rejected() -> None:
     with pytest.raises(ValidationError) as exc:
-        _global({"cloud": {"apiKeyEnv": FAKE_GROQ_KEY}})
+        _global({"cloud": {"apiKeyEnv": FAKE_GSK_KEY}})
     assert "literal secret" in str(exc.value)
-    assert FAKE_GROQ_KEY not in str(exc.value)
+    assert FAKE_GSK_KEY not in str(exc.value)
 
 
 def test_literal_key_anywhere_is_rejected() -> None:
     with pytest.raises(ValidationError) as exc:
-        _global({"instance": {"edition": FAKE_GROQ_KEY}})
+        _global({"instance": {"edition": FAKE_GSK_KEY}})
     assert "instance.edition" in str(exc.value)
 
 
 def test_cloud_url_must_be_https_without_credentials() -> None:
     with pytest.raises(ValidationError) as exc:
-        _global({"cloud": {"baseUrl": "http://api.groq.example/v1"}})
+        _global({"cloud": {"baseUrl": "http://api.cloud.example/v1"}})
     assert "cloud.baseUrl" in _error_locs(exc)
     with pytest.raises(ValidationError):
-        _global({"cloud": {"baseUrl": "https://user:pw@api.groq.example/v1"}})
+        _global({"cloud": {"baseUrl": "https://user:pw@api.cloud.example/v1"}})
 
 
 def test_local_endpoint_may_be_http() -> None:
@@ -257,7 +260,7 @@ def test_local_token_may_hold_random_token_but_not_cloud_key() -> None:
     token = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z"
     assert _global({"proxy": {"localToken": token}}).proxy.local_token == token
     with pytest.raises(ValidationError):
-        _global({"proxy": {"localToken": FAKE_GROQ_KEY}})
+        _global({"proxy": {"localToken": FAKE_GSK_KEY}})
 
 
 @pytest.mark.parametrize("release", ["Brazil", "../etc", "", "a/b"])
@@ -371,9 +374,19 @@ def test_branch_map_validated() -> None:
 
 def test_fallback_models_rules() -> None:
     with pytest.raises(ValidationError):
-        _global({"cloud": {"fallbackModels": ["openai/gpt-oss-120b"]}})
+        _global({"cloud": {"fallbackModels": ["acme/remote-large"]}})
     with pytest.raises(ValidationError):
         _global({"cloud": {"fallbackModels": ["a", "a"]}})
+
+
+def test_a_cloud_model_needs_an_address_and_fallbacks_need_a_model() -> None:
+    with pytest.raises(ValidationError, match=r"cloud\.baseUrl"):
+        _global({"cloud": {"model": "acme/remote-large"}})
+    with pytest.raises(ValidationError, match=r"needs cloud\.model"):
+        _global({"cloud": {"baseUrl": "https://api.cloud.example/v1", "fallbackModels": ["x"]}})
+    address_only = _global({"cloud": {"baseUrl": "https://api.cloud.example/v1"}}).cloud
+    assert not address_only.configured and address_only.models == ()
+    assert address_only.provider_label == "the cloud provider"
 
 
 def test_alias_must_not_hold_urls() -> None:
@@ -481,7 +494,11 @@ def test_cloud_limit_defaults() -> None:
     assert (cloud.request_timeout_seconds, cloud.max_retry_wait_seconds) == (120, 30)
     assert GlobalConfig().redaction.map_lock_timeout_seconds == 10
     assert cloud.token_estimate_factor == 1.0
-    assert cloud.models == ("openai/gpt-oss-120b",)
+    # No provider is built in: the cloud stays off until the user sets one up.
+    assert (cloud.provider, cloud.base_url, cloud.model) == ("", "", "")
+    assert not cloud.configured and cloud.models == ()
+    assert cloud.api_key_keychain_service == "scopecraft-cloud"
+    assert cloud.api_key_env == "SCOPECRAFT_CLOUD_API_KEY"
 
 
 @pytest.mark.parametrize(
@@ -509,8 +526,10 @@ def test_map_lock_timeout_rejected(value: object) -> None:
 
 
 def test_cloud_models_order() -> None:
-    cfg = _global({"cloud": {"fallbackModels": ["openai/gpt-oss-20b", "qwen/qwen3.8-27b"]}})
-    assert cfg.cloud.models == ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b")
+    cfg = _global(
+        with_cloud({"cloud": {"fallbackModels": ["acme/remote-small", "qwen/qwen3.8-27b"]}})
+    )
+    assert cfg.cloud.models == ("acme/remote-large", "acme/remote-small", "qwen/qwen3.8-27b")
 
 
 @pytest.mark.parametrize(
@@ -544,7 +563,7 @@ def test_local_endpoint_non_loopback_rejected(endpoint: str) -> None:
     assert cfg.local.allow_non_loopback is True
 
 
-@pytest.mark.parametrize("models", [[""], [" "], ["openai/gpt-oss-120b", "openai/gpt-oss-120b"]])
+@pytest.mark.parametrize("models", [[""], [" "], ["acme/remote-large", "acme/remote-large"]])
 def test_allowed_cloud_models_rejected(models: list[str]) -> None:
     with pytest.raises(ValidationError):
         ProjectConfig.model_validate(
@@ -558,14 +577,14 @@ def test_token_estimate_factor_rejected(value: object) -> None:
         _global({"cloud": {"tokenEstimateFactor": value}})
 
 
-@pytest.mark.parametrize("value", ["groq", "acme.groq-key_2", ""])
+@pytest.mark.parametrize("value", ["acme-cloud", "acme.cloud-key_2", ""])
 def test_api_key_keychain_service_accepts_names_and_empty(value: str) -> None:
     assert _global({"cloud": {"apiKeyKeychainService": value}}).cloud.api_key_keychain_service == (
         value
     )
 
 
-@pytest.mark.parametrize("value", ["two words", "a" * 65, "-leading", "groq\nx"])
+@pytest.mark.parametrize("value", ["two words", "a" * 65, "-leading", "acme\nx"])
 def test_api_key_keychain_service_rejects_non_names(value: str) -> None:
     with pytest.raises(ValidationError) as exc:
         _global({"cloud": {"apiKeyKeychainService": value}})
@@ -574,8 +593,8 @@ def test_api_key_keychain_service_rejects_non_names(value: str) -> None:
 
 def test_literal_key_in_api_key_keychain_service_is_rejected() -> None:
     with pytest.raises(ValidationError) as exc:
-        _global({"cloud": {"apiKeyKeychainService": FAKE_GROQ_KEY}})
-    assert FAKE_GROQ_KEY not in str(exc.value)
+        _global({"cloud": {"apiKeyKeychainService": FAKE_GSK_KEY}})
+    assert FAKE_GSK_KEY not in str(exc.value)
 
 
 def test_web_approval_was_removed() -> None:

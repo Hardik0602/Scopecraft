@@ -14,7 +14,7 @@ from scopecraft.cli import app
 from scopecraft.config.registry import load_registry, resolve_project
 
 runner = CliRunner()
-FAKE_GROQ = "gsk_FAKE00000000000000000000000000000000000000000000000000"
+FAKE_GSK_KEY = "gsk_FAKE00000000000000000000000000000000000000000000000000"
 
 
 @pytest.fixture
@@ -28,6 +28,7 @@ def env(isolated_env: Path, tmp_path: Path) -> dict[str, Path]:
     config.write_text(
         f"docs:\n  vaultPath: {vault}\n  clonePath: {tmp_path / 'clone'}\n"
         f"search:\n  indexPath: {tmp_path / 'index'}\n"
+        "local:\n  model: acme/local-main\n"
     )
     project = tmp_path / "acme-widgets"
     project.mkdir()
@@ -151,14 +152,14 @@ def test_state_add_and_map(env: dict[str, Path]) -> None:
         (["--type", "idea", "--summary", "x"], "type"),
         (["--type", "decision", "--summary", "x", "--status", "closed"], "status"),
         (["--type", "decision", "--summary", "x", "--supersedes", "e-0009"], "no such entry"),
-        (["--type", "issue", "--summary", f"key {FAKE_GROQ}"], "secret"),
+        (["--type", "issue", "--summary", f"key {FAKE_GSK_KEY}"], "secret"),
     ],
 )
 def test_state_add_rejects(env: dict[str, Path], args: list[str], fragment: str) -> None:
     assert _init(env["project"], "--yes")[0] == 0
     code, _out, err = _add(env["project"], *args)
     assert code == 1 and fragment in err and "Traceback" not in err
-    assert FAKE_GROQ not in err
+    assert FAKE_GSK_KEY not in err
     state = json.loads((env["project"] / ".scopecraft" / "state.json").read_text())
     assert state == []
 

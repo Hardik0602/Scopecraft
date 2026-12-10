@@ -41,7 +41,7 @@
       "identifiers": ["jdoe", "acme-widgets", "acme-prod.service-now.example", "ACME_SN_INSTANCE", "x_acme_widget_order", "u_acme_cost_center"],
       "terms": ["Globex Corp"],
       "secrets": ["gsk_FAKE00000000000000000000000000000000000000000000000000", "AKIAFAKE000000000000"],
-      "must_keep": ["brazil", "c_GlideAjaxAPI.md", "GROQ_API_KEY", "AWS_ACCESS_KEY_ID", "Obsidian/ServiceNowVault"]
+      "must_keep": ["brazil", "c_GlideAjaxAPI.md", "SCOPECRAFT_CLOUD_API_KEY", "AWS_ACCESS_KEY_ID", "Obsidian/ServiceNowVault"]
     },
     "rest_acme_url_creds.js": {
       "identifiers": ["svc_acme", "acme-dev.service-now.example", "fe80::1ff:fe23:4567:890a", "10.20.30.41", "fe80::2ab:fe23:4567:890b", "svc_acme2"],

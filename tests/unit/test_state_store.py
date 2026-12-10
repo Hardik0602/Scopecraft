@@ -16,7 +16,7 @@ import pytest
 from scopecraft.state import store as st
 from scopecraft.state.store import NewEntry, StateError, StateStore, validate_new
 
-FAKE_GROQ = "gsk_FAKE00000000000000000000000000000000000000000000000000"
+FAKE_GSK_KEY = "gsk_FAKE00000000000000000000000000000000000000000000000000"
 
 
 def _clock() -> Callable[[], datetime]:
@@ -179,7 +179,7 @@ def test_invalid_new_entries_are_rejected(data: dict[str, object]) -> None:
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("summary", f"Key is {FAKE_GROQ}"),
+        ("summary", f"Key is {FAKE_GSK_KEY}"),
         ("details", 'password = "FAKE-p@ss-001"'),
         ("details", "-----BEGIN RSA PRIVATE KEY-----\nFAKEKEY0000\n"),
         ("artifacts", ["Bearer FAKE.TOKEN.VALUE0000000000"]),
@@ -206,11 +206,11 @@ def test_secret_in_a_hand_edited_file_blocks_append(tmp_path: Path) -> None:
     store = _store(tmp_path)
     store.append(_new())
     data = json.loads(store.path.read_text())
-    data[0]["details"] = f"key {FAKE_GROQ}"
+    data[0]["details"] = f"key {FAKE_GSK_KEY}"
     store.path.write_text(json.dumps(data))
     with pytest.raises(StateError) as info:
         store.append(_new("next"))
-    assert FAKE_GROQ not in str(info.value)
+    assert FAKE_GSK_KEY not in str(info.value)
 
 
 def test_concurrent_appends_lose_nothing(tmp_path: Path) -> None:

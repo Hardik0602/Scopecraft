@@ -14,7 +14,7 @@ Thank you for testing the Scopecraft setup guide. The goal is to find out whethe
 
 ## Rules
 
-- **Never paste your Groq API key, any password, or your Mac's login password** into this form or a screenshot. If a key appears on screen, leave it out of the screenshot. If you think a key was shared by mistake, delete it at console.groq.com and create a new one.
+- **Never paste your cloud API key, any password, or your Mac's login password** into this form or a screenshot. If a key appears on screen, leave it out of the screenshot. If you think a key was shared by mistake, delete it at your cloud provider and create a new one.
 - **Use only made-up examples**: the test project `acme-widgets` and the questions in the guide. No real company code, names or customer data.
 - Terminal output may show your Mac user name in folder paths (`/Users/<name>/...`). That is fine to send.
 
@@ -125,7 +125,7 @@ Stay in the same chat and ask about 10 more questions, for example: *How do I wr
 ...
 ```
 
-## Cloud check (optional, only if you created a Groq key)
+## Cloud check (optional, only if you set up a cloud provider and its key)
 
 - Did `scopecraft redact-preview widget.js` show placeholders such as `<TABLE_1>` instead of the made-up names? ...
 - After `/cloud Explain what widget.js does.`, did the proxy window ask for approval? ...

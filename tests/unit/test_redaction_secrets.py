@@ -136,7 +136,7 @@ def test_second_pass_reports_kinds_not_values() -> None:
     kinds = second_pass(
         "x = 'gsk_FAKE00000000000000000000000000000000000000000000000000'", _is_placeholder
     )
-    assert kinds == ["Groq API key"]
+    assert kinds == ["API key (gsk_ prefix)"]
     assert all("FAKE" not in k for k in kinds)
 
 
@@ -149,7 +149,8 @@ def test_spans_never_overlap() -> None:
 
 def test_helpers() -> None:
     assert (
-        credential_kind("prefix gsk_FAKE00000000000000000000000000000000000000 x") == "Groq API key"
+        credential_kind("prefix gsk_FAKE00000000000000000000000000000000000000 x")
+        == "API key (gsk_ prefix)"
     )
     assert credential_kind("gemma-4-26b-a4b-it-qat-mlx") is None
     assert looks_like_generic_token("Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z")
@@ -162,5 +163,5 @@ def test_helpers() -> None:
 
 
 def test_named_shape_wins_over_the_generic_rule() -> None:
-    text = "GROQ_API_KEY=gsk_FAKE00000000000000000000000000000000000000000000000000"
-    assert _replace(text) == "GROQ_API_KEY=<SECRET_1>"
+    text = "SCOPECRAFT_CLOUD_API_KEY=gsk_FAKE00000000000000000000000000000000000000000000000000"
+    assert _replace(text) == "SCOPECRAFT_CLOUD_API_KEY=<SECRET_1>"

@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from config_fixture import with_cloud
 from scopecraft.config import registry as reg
 from scopecraft.config.loader import REASON_CODES, ProjectContext
 from scopecraft.config.models import GlobalConfig
@@ -27,7 +28,7 @@ def _project(root: Path, project_id: str = PID, **overrides: Any) -> Path:
 
 
 def _cloud(enabled: bool = True) -> GlobalConfig:
-    return GlobalConfig.model_validate({"cloud": {"enabled": enabled}})
+    return GlobalConfig.model_validate(with_cloud({"cloud": {"enabled": enabled}}))
 
 
 @pytest.fixture
@@ -66,6 +67,15 @@ def test_cloud_disabled_blocks_an_identified_project(registry: Path) -> None:
     assert ctx.identified
     assert ctx.route == "local"
     assert ctx.cloud_block_code == "cloud_disabled"
+
+
+def test_no_provider_set_up_blocks_the_cloud(registry: Path) -> None:
+    """No provider is built in: with the defaults the cloud stays off for every project."""
+    ctx = identify_request(GlobalConfig(), PID, registry=registry)
+    assert ctx.identified and ctx.route == "local"
+    assert ctx.cloud_block_code == "cloud_not_configured"
+    assert ctx.cloud_header() == "blocked; reason=cloud_not_configured"
+    assert "cloud_not_configured" in VOCABULARY["reason"]
 
 
 @pytest.mark.parametrize("project_id", [None, ""])

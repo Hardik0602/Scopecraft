@@ -89,6 +89,7 @@ def valid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     config = tmp_path / "config.yaml"
     config.write_text(
         "instance:\n  release: brazil\n"
+        "local:\n  model: acme/local-main\n"
         f"docs:\n  vaultPath: {tmp_path / 'vault'}\n  clonePath: {tmp_path / 'clone'}\n"
         f"search:\n  indexPath: {tmp_path / 'index'}\n"
         f"redaction:\n  defaultProfile: {profile}\n"

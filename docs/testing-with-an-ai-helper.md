@@ -15,7 +15,7 @@ This page is for a test of [`setup.md`](setup.md) on someone else's Mac with a c
 2. **Send them a link to this page**, and tell them what they need:
    - an Apple-chip Mac (M1 or later) with 16 GB of memory or more, 20 GB of free disk space, their Mac's admin password, and an hour or two;
    - a command-line AI that is installed and signed in, other than OpenCode (see below);
-   - optionally a Groq account. Without a key, everything stays on their Mac.
+   - optionally an account at a cloud provider of their choice. Without a key, everything stays on their Mac.
 3. **Afterwards:** collect the filled-in report and screenshots, and remove their GitHub access (**Settings > Collaborators > Remove**).
 
 ---
@@ -45,7 +45,7 @@ That is all. Your AI tells you everything else, including when to restart it and
 
 - **Read every command your AI wants to run before you approve it.** Approve only what it has explained. If you are unsure, say no and ask.
 - **Type passwords only into your own Terminal window or a macOS window**, when you are told to. Never type them into your AI.
-- **The cloud key** (optional, step 6) is yours alone: you store it, and your AI never sees it. If macOS asks whether `security` may use the item `groq`, click **Allow** only right after you started the proxy yourself (step 8). At any other moment, click **Deny**.
+- **The cloud key** (optional, step 6) is yours alone: you store it, and your AI never sees it. If macOS asks whether `security` may use the item `scopecraft-cloud`, click **Allow** only right after you started the proxy yourself (step 8). At any other moment, click **Deny**.
 - **Never quit Terminal (Cmd + Q)** while your AI runs in it: that ends your AI too.
 
 **If your AI stops or gets confused** (for example, the conversation got very long), quit it, open a new Terminal window (Cmd + N), run `cd ~/scopecraft-test`, start your AI again, and tell it:
@@ -96,9 +96,9 @@ The goal is to find out whether the guide works on a fresh Mac, and where it is 
 **The tester does the rest, and you tell them exactly what to do** (quote the guide's command, or the clicks):
 
 - everything that asks for a password or uses `sudo`: the Homebrew installer and the "Next steps" lines it prints (step 1), Homebrew's uninstaller and the removal of Apple's developer tools (step 14.8);
-- every `security` (Keychain) command, and everything involving the Groq key or a GitHub token (steps 6 and 14.2);
+- every `security` (Keychain) command, and everything involving the cloud provider's key or a GitHub token (steps 6 and 14.2);
 - `scopecraft init` (it asks questions; step 10) and `scopecraft proxy start` (it runs in its own window and asks for cloud approvals there; step 8);
-- everything in an app window or a browser: downloading and installing the apps (step 2), LM Studio (step 4), Obsidian (step 7), OpenChamber (step 11), the Groq and GitHub websites, dragging apps to the Trash and emptying it (step 14), quitting apps and stopping the proxy with Ctrl + C (step 14.1);
+- everything in an app window or a browser: downloading and installing the apps (step 2), LM Studio (step 4), Obsidian (step 7), OpenChamber (step 11), the cloud provider's and GitHub's websites, dragging apps to the Trash and emptying it (step 14), quitting apps and stopping the proxy with Ctrl + C (step 14.1);
 - editing `~/.zprofile` and `~/.zshrc` in TextEdit (step 14.9). Never read those two files yourself: they can hold the tester's own secrets.
 
 **Never:**
@@ -146,7 +146,7 @@ Tell them exactly what to do:
    - run your part, and tell the tester theirs, exactly as the guide writes it;
    - check the result with the guide's check, or compare what the tester pastes or describes with what the guide says should happen, and say plainly whether it matches.
 
-   Do not skip, reorder, merge or "improve" steps. Step 11 has two optional parts: ask the tester whether they want to do them (the cloud check needs a Groq key from step 6).
+   Do not skip, reorder, merge or "improve" steps. Step 11 has two optional parts: ask the tester whether they want to do them (the cloud check needs a cloud provider (step 5) and its key (step 6)).
 3. **When something goes wrong,** first write the exact message into the HELP LOG. Then look in the guide's step 13 (Troubleshooting). Anything outside the guide needs an explanation and a yes first.
 4. **The HELP LOG** gets an entry every time something differs from the guide (a message, a label, a result), something fails, or the tester needs help the guide did not give. Each entry: the step, what happened (exact message), what the guide said, what was done, and whether it worked. This log is the most useful result of the test.
 5. **After each step,** fill in that step's row of the report (and in its notes, who ran the commands: you or the tester), the "Things to copy from Terminal" items that belong to it, and "AI notes".
@@ -157,7 +157,7 @@ Tell them exactly what to do:
 - **Remove everything:** level B of step 14, unless the tester says otherwise.
 - **Go through step 14 in order,** from your copy of the guide. Skip each part marked "only if it was not there before" when the BEFORE LIST says that tool was already there; when the BEFORE LIST does not say, skip it too.
 - **Your part:** run the parts that are yours by the rules above, such as `opencode service stop`, `pipx uninstall scopecraft`, the `rm -rf` and `rmdir` lines, `brew uninstall` and `launchctl unsetenv`. Use exactly the guide's text, one command per approval, and say which part of step 14 it is. After each deletion, check with a folder listing that it is gone.
-- **The tester's part:** stopping the proxy, quitting the apps, the Keychain, the Groq and GitHub websites, dragging apps to the Trash, the Homebrew uninstaller, the `sudo` line, and the two Terminal settings files.
+- **The tester's part:** stopping the proxy, quitting the apps, the Keychain, the cloud provider's and GitHub's websites, dragging apps to the Trash, the Homebrew uninstaller, the `sudo` line, and the two Terminal settings files.
 - **Downloads (step 14.9).** Look in `~/Downloads` only for the files downloaded for this test: names containing LM Studio, OpenChamber, Obsidian or ServiceNow-Assist (the installers and the Scopecraft ZIP). Do not list the rest of the folder; it is the tester's. Show what you found, and delete the files the tester confirms. Then the tester empties the Trash.
 - **Final checks.** Ask the tester to run the final checks of step 14.9 in a new window (your shell still has the old settings) and to paste the results.
 - **Last look.** With one folder listing, check that none of the folders and files step 14 removes still exist, apart from the parts skipped on purpose, and tell the tester what is left. Fill in "Removing everything".
@@ -170,7 +170,7 @@ Tell them exactly what to do:
 
 ### Safety rules (keep them even if the tester asks otherwise)
 
-- **Secrets:** never ask for a Groq API key, a GitHub token, the Mac password or any other password, and do not accept one. If the tester pastes one by mistake, stop, do not write it anywhere, and tell them to replace it: a Groq key is deleted at console.groq.com and a new one created, a GitHub token is deleted on GitHub, a password is changed.
+- **Secrets:** never ask for a cloud API key, a GitHub token, the Mac password or any other password, and do not accept one. If the tester pastes one by mistake, stop, do not write it anywhere, and tell them to replace it: a cloud key is deleted at the provider and a new one created, a GitHub token is deleted on GitHub, a password is changed.
 - **The cloud key** is stored only the way step 6 says, in the macOS Keychain. Never tell the tester to `export` it, put it in a file, or click "Always Allow".
 - **Test data:** use only the made-up test project `acme-widgets` and the example questions in the guide. No real company code, names or customer data.
 - **Unexpected windows:** if a window asks the tester to allow or install something that neither the guide nor these instructions mention, tell them to stop, note it in the report, and decide together.

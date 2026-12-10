@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 import pytest
 
+from config_fixture import TEST_MODEL
 from scopecraft import __version__
 from scopecraft.config.models import CloudConfig
 from scopecraft.proxy.cloud_client import (
@@ -28,8 +29,8 @@ from scopecraft.util.logging import VOCABULARY
 pytestmark = pytest.mark.anyio
 
 FAKE_KEY = "gsk_FAKE0000000000000000000000000000000000000000000000000"
-BASE = "https://api.groq.example/openai/v1"
-MAIN, FB1 = "openai/gpt-oss-120b", "openai/gpt-oss-20b"
+BASE = "https://api.cloud.example/v1"
+MAIN, FB1 = "acme/remote-large", "acme/remote-small"
 PAYLOAD = {
     "messages": [{"role": "user", "content": "Explain <TABLE_1>"}],
     "stream_options": {"include_usage": True},
@@ -81,7 +82,7 @@ def _client(
     key: str | None = FAKE_KEY,
     **cloud: Any,
 ) -> CloudClient:
-    data: dict[str, Any] = {"baseUrl": BASE}
+    data: dict[str, Any] = {"baseUrl": BASE, "model": TEST_MODEL}
     data.update(cloud)
     cfg = CloudConfig.model_validate(data)
     limiter = CloudLimiter(cfg, clock=clock.clock, sleep=clock.sleep)
@@ -108,7 +109,7 @@ def _reply(content: str = "Use GlideRecord.", **extra: Any) -> Handler:
             }
         ],
         "usage": {"prompt_tokens": 50, "completion_tokens": 10, "total_tokens": 60},
-        "x_groq": {"id": "req_1"},
+        "x_acme": {"id": "req_1"},
     }
     payload.update(extra)
     return lambda _r: httpx.Response(200, json=payload)
@@ -151,7 +152,7 @@ async def test_success_sends_model_agent_and_key_and_drops_extras() -> None:
     body = provider.bodies()[0]
     assert (body["model"], body["stream"]) == (MAIN, False)
     assert "stream_options" not in body
-    assert "x_groq" not in reply.payload
+    assert "x_acme" not in reply.payload
     assert reply.payload["choices"][0]["message"]["content"] == "Use GlideRecord."
     assert [a.outcome for a in reply.attempts] == ["ok"]
     assert client.limiter.usage().tokens_last_day == 60  # settled to the provider's count
@@ -234,7 +235,10 @@ async def test_401_names_the_variable_never_the_key() -> None:
     with pytest.raises(UpstreamError) as exc:
         await client.complete(PAYLOAD, (MAIN, FB1), 100)
     assert exc.value.kind == "cloud_key_rejected"
-    assert "Keychain item 'groq'" in exc.value.message and FAKE_KEY not in exc.value.message
+    assert (
+        "Keychain item 'scopecraft-cloud'" in exc.value.message
+        and FAKE_KEY not in exc.value.message
+    )
     assert len(provider.requests) == 1
 
 
@@ -327,7 +331,9 @@ async def test_no_key_sends_nothing() -> None:
     assert client.key_present is False
     with pytest.raises(UpstreamError) as exc:
         await client.complete(PAYLOAD, (MAIN,), 100)
-    assert exc.value.kind == "cloud_no_key" and "Keychain item 'groq'" in exc.value.message
+    assert (
+        exc.value.kind == "cloud_no_key" and "Keychain item 'scopecraft-cloud'" in exc.value.message
+    )
     assert provider.requests == [] and client.limiter.usage().requests_last_day == 0
 
 
@@ -356,12 +362,12 @@ async def _collect(stream: Any) -> list[Any]:
 
 
 async def test_stream_holds_reasoning_until_the_answer_and_passes_standard_fields() -> None:
-    usage = {"id": "c", "choices": [], "x_groq": {"usage": {"total_tokens": 77}}}
+    usage = {"id": "c", "choices": [], "x_acme": {"usage": {"total_tokens": 77}}}
     provider = Provider(
         _sse(
             _chunk(role="assistant"),
             _chunk(reasoning="thinking about <TABLE_1>"),
-            {**_chunk(content="Use "), "x_groq": {"id": "r"}},
+            {**_chunk(content="Use "), "x_acme": {"id": "r"}},
             _chunk(content="GlideRecord."),
             usage,
             "[DONE]",
@@ -374,7 +380,7 @@ async def test_stream_holds_reasoning_until_the_answer_and_passes_standard_field
     items = await _collect(stream)
     assert items[-1] == "[DONE]"
     chunks = [i for i in items if isinstance(i, dict)]
-    assert all("x_groq" not in c for c in chunks)
+    assert all("x_acme" not in c for c in chunks)
     text = "".join(c["choices"][0]["delta"].get("content", "") for c in chunks if c["choices"])
     assert text == "Use GlideRecord."
     assert client.limiter.usage().tokens_last_day == 77
@@ -459,7 +465,7 @@ def test_read_key(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_standard_fields_and_helpers() -> None:
     event = {
         "id": "x",
-        "x_groq": {"usage": {"total_tokens": 9}},
+        "x_acme": {"usage": {"total_tokens": 9}},
         "choices": [
             {"index": 0, "delta": {"content": "a", "channel": "analysis"}, "extra": 1},
             "junk",
@@ -503,7 +509,7 @@ async def test_timeout_keeps_its_reservation() -> None:
 
 async def test_provider_413_is_too_large_and_tries_no_fallback() -> None:
     body = (
-        '{"error": {"message": "Request too large for model `openai/gpt-oss-120b` on tokens '
+        '{"error": {"message": "Request too large for model `acme/remote-large` on tokens '
         'per minute (TPM): Limit 8000, Requested 10927", "type": "tokens", '
         '"code": "rate_limit_exceeded"}}'
     )
@@ -520,13 +526,13 @@ async def test_provider_413_is_too_large_and_tries_no_fallback() -> None:
 
 
 async def test_provider_account_ids_are_hidden_from_error_messages() -> None:
-    """M9 error-message review: Groq's 413 names the user's organization id; the agent
+    """M9 error-message review: a provider's 413 names the user's organization id; the agent
     (and the next request's history) gets the message without it."""
     from scopecraft.proxy.cloud_client import provider_excerpt
     from scopecraft.redaction.mapping import looks_like_placeholder
 
     text = (
-        "Request too large for model `openai/gpt-oss-120b` in organization "
+        "Request too large for model `acme/remote-large` in organization "
         "`org_01kfakeacme0000000000000` service tier `on_demand` on tokens per minute "
         "(TPM): Limit 8000, Requested 10927. Request id req_01FAKE9999zz; user_fakeuser01."
     )
@@ -535,7 +541,7 @@ async def test_provider_account_ids_are_hidden_from_error_messages() -> None:
     assert "user_fakeuser01" not in excerpt
     assert "org_<hidden>" in excerpt and "req_<hidden>" in excerpt
     assert "Limit 8000, Requested 10927" in excerpt  # the useful part stays
-    assert "openai/gpt-oss-120b" in excerpt and "on_demand" in excerpt
+    assert "acme/remote-large" in excerpt and "on_demand" in excerpt
     assert not looks_like_placeholder("org_<hidden>")
 
 
@@ -553,7 +559,7 @@ def _fake_security(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -
     ("body", "key", "problem"),
     [
         (f"echo {FAKE_KEY}\n", FAKE_KEY, ""),
-        ("exit 44\n", None, "there is no Keychain item with service 'groq'"),
+        ("exit 44\n", None, "there is no Keychain item with service 'scopecraft-cloud'"),
         ("exit 51\n", None, "access denied or the prompt was cancelled"),
         ("echo\n", None, "is empty or holds more than one word"),
         ("echo two words\n", None, "is empty or holds more than one word"),
@@ -565,7 +571,7 @@ def test_read_keychain_key(
     from scopecraft.proxy.cloud_client import read_keychain_key
 
     _fake_security(tmp_path, monkeypatch, body)
-    got, why = read_keychain_key("groq")
+    got, why = read_keychain_key("scopecraft-cloud")
     assert got == key
     assert problem in why and FAKE_KEY not in why
 
@@ -576,7 +582,7 @@ def test_an_unanswered_keychain_prompt_times_out(
     from scopecraft.proxy.cloud_client import read_keychain_key
 
     _fake_security(tmp_path, monkeypatch, "sleep 5\n")
-    assert read_keychain_key("groq", timeout=0.3) == (
+    assert read_keychain_key("scopecraft-cloud", timeout=0.3) == (
         None,
         "the Keychain prompt was not answered within 0.3 s",
     )
@@ -596,7 +602,9 @@ def test_the_variable_is_ignored_while_the_keychain_is_configured(
 ) -> None:
     from scopecraft.proxy.cloud_client import load_key
 
-    monkeypatch.setenv("GROQ_API_KEY", "gsk_FAKEenv000000000000000000000000000000000000000000000")
+    monkeypatch.setenv(
+        "SCOPECRAFT_CLOUD_API_KEY", "gsk_FAKEenv000000000000000000000000000000000000000000000"
+    )
     _fake_security(tmp_path, monkeypatch, "exit 44\n")
     loaded = load_key(CloudConfig())
     assert loaded.key is None  # no fallback to the readable environment

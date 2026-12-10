@@ -13,6 +13,7 @@ import pytest
 from fastapi import FastAPI
 from typer.testing import CliRunner
 
+from config_fixture import with_cloud_yaml, with_local_yaml
 from scopecraft import cli, doctor
 from scopecraft.cli import app
 from scopecraft.proxy.app import ProxyStartError, bind_socket
@@ -27,7 +28,9 @@ def config_file(isolated_env: Path) -> Callable[[str], Path]:
     def write(text: str = "") -> Path:
         path = isolated_env / ".scopecraft" / "config.yaml"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text or "instance:\n  release: brazil\n")
+        path.write_text(
+            with_local_yaml(with_cloud_yaml(text or "instance:\n  release: brazil\n"), MODEL)
+        )
         return path
 
     return write
@@ -54,8 +57,8 @@ FAKE_KEY = "gsk_FAKE0000000000000000000000000000000000000000000000000"
 
 @pytest.fixture
 def fake_keychain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[int], Path]:
-    """A fake macOS `security`: gives FAKE_KEY for service 'groq' (exit 0), 44 (not found)
-    for any other service, or the exit code given. It logs its arguments."""
+    """A fake macOS `security`: gives FAKE_KEY for service 'scopecraft-cloud' (exit 0),
+    44 (not found) for any other service, or the exit code given. It logs its arguments."""
 
     def install(exit_code: int = 0) -> Path:
         log = tmp_path / "security.log"
@@ -63,9 +66,10 @@ def fake_keychain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[
         tool.write_text(
             "#!/bin/sh\n"
             f'echo "$*" >> {log}\n'
-            f'echo "key-in-env: ${{GROQ_API_KEY:-absent}}" >> {log}\n'
+            f'echo "key-in-env: ${{SCOPECRAFT_CLOUD_API_KEY:-absent}}" >> {log}\n'
             f"[ {exit_code} -ne 0 ] && exit {exit_code}\n"
-            f'case "$*" in "find-generic-password -s groq -a "*" -w") echo {FAKE_KEY} ;;\n'
+            'case "$*" in "find-generic-password -s scopecraft-cloud -a "*" -w") '
+            f"echo {FAKE_KEY} ;;\n"
             "  *) exit 44 ;;\nesac\n"
         )
         tool.chmod(0o755)
@@ -233,7 +237,10 @@ def test_start_prints_the_cloud_line_without_the_key(
     assert served[-1]["app"].state.cloud.client.key_present is False
     config_file(f"proxy:\n  listen: 127.0.0.1:{_free_port()}\n")
     with_key = runner.invoke(app, ["proxy", "start"])
-    assert "cloud: groq openai/gpt-oss-120b; key from the Keychain item 'groq'" in with_key.output
+    assert (
+        "cloud: acme-cloud acme/remote-large; key from the Keychain item 'scopecraft-cloud'"
+        in with_key.output
+    )
     assert FAKE_KEY not in with_key.output and "warning" not in with_key.output
     assert served[-1]["app"].state.cloud.client.key_present is True
 
@@ -258,12 +265,12 @@ def test_the_environment_variable_is_used_only_when_the_keychain_is_off(
     served: list[dict[str, Any]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("GROQ_API_KEY", FAKE_KEY)
+    monkeypatch.setenv("SCOPECRAFT_CLOUD_API_KEY", FAKE_KEY)
     config_file(
         f"proxy:\n  listen: 127.0.0.1:{_free_port()}\ncloud:\n  apiKeyKeychainService: ''\n"
     )
     result = runner.invoke(app, ["proxy", "start"])
-    assert "key from $GROQ_API_KEY (readable by other programs)" in result.output
+    assert "key from $SCOPECRAFT_CLOUD_API_KEY (readable by other programs)" in result.output
     assert "any program you run can read it from this process" in result.output
     assert FAKE_KEY not in result.output
     assert served[-1]["app"].state.cloud.client.key_present is True
@@ -277,6 +284,24 @@ def test_start_with_cloud_disabled(
     config_file(f"proxy:\n  listen: 127.0.0.1:{_free_port()}\ncloud:\n  enabled: false\n")
     result = runner.invoke(app, ["proxy", "start"])
     assert "cloud: disabled (cloud.enabled: false)" in result.output
+
+
+def test_start_without_a_provider_never_reads_the_keychain(
+    isolated_env: Path,
+    fake_keychain: Callable[[int], Path],
+    lmstudio: Callable[[bool], None],
+    served: list[dict[str, Any]],
+) -> None:
+    log = fake_keychain(0)
+    path = isolated_env / ".scopecraft" / "config.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f"proxy:\n  listen: 127.0.0.1:{_free_port()}\nlocal:\n  model: {MODEL}\n"
+    )  # no cloud
+    result = runner.invoke(app, ["proxy", "start"])
+    assert "cloud: not set up" in result.output
+    assert "Reading the cloud key" not in result.output
+    assert not log.exists()  # the Keychain was never asked
 
 
 def test_start_names_the_background_request_fields(
@@ -339,14 +364,18 @@ def test_start_takes_the_cloud_key_out_of_its_environment(
     (the Keychain is), the proxy says to close that terminal, the variable is removed
     from the environment, and `security` itself never sees it."""
     log = fake_keychain(0)
-    monkeypatch.setenv("GROQ_API_KEY", "gsk_FAKEenv000000000000000000000000000000000000000000000")
+    monkeypatch.setenv(
+        "SCOPECRAFT_CLOUD_API_KEY", "gsk_FAKEenv000000000000000000000000000000000000000000000"
+    )
     config_file(f"proxy:\n  listen: 127.0.0.1:{_free_port()}\n")
     result = runner.invoke(app, ["proxy", "start"])
     assert result.exit_code == 0, result.output
-    assert "key from the Keychain item 'groq'" in result.output
-    assert "GROQ_API_KEY is set in this terminal; it is not used" in result.output
-    assert "GROQ_API_KEY" not in os.environ
+    assert "key from the Keychain item 'scopecraft-cloud'" in result.output
+    assert "SCOPECRAFT_CLOUD_API_KEY is set in this terminal; it is not used" in result.output
+    assert "SCOPECRAFT_CLOUD_API_KEY" not in os.environ
     assert served[0]["app"].state.cloud.client.key_present
     assert "key-in-env: absent" in log.read_text()  # child_env() hid it from `security`
     # Service and account (M9 security review 3, finding 2).
-    assert f"find-generic-password -s groq -a {keychain_account()} -w" in log.read_text()
+    assert (
+        f"find-generic-password -s scopecraft-cloud -a {keychain_account()} -w" in log.read_text()
+    )

@@ -30,7 +30,7 @@ FAKE_KEY = "gsk_FAKE0000000000000000000000000000000000000000000000000"
 def fresh_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each test starts with no hidden variables and a fake key in the environment."""
     monkeypatch.setattr(childenv, "_hidden", set())
-    monkeypatch.setenv("GROQ_API_KEY", FAKE_KEY)
+    monkeypatch.setenv("SCOPECRAFT_CLOUD_API_KEY", FAKE_KEY)
 
 
 def _script(path: Path, body: str) -> Path:
@@ -44,12 +44,14 @@ def _script(path: Path, body: str) -> Path:
 
 def test_child_env_leaves_out_hidden_variables(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ACME_OTHER", "kept")
-    childenv.hide_variable("GROQ_API_KEY")
+    childenv.hide_variable("SCOPECRAFT_CLOUD_API_KEY")
     env = childenv.child_env({"LC_ALL": "C"})
-    assert "GROQ_API_KEY" not in env
+    assert "SCOPECRAFT_CLOUD_API_KEY" not in env
     assert env["ACME_OTHER"] == "kept"
     assert env["LC_ALL"] == "C"
-    assert os.environ["GROQ_API_KEY"] == FAKE_KEY  # the caller's environment is unchanged
+    assert (
+        os.environ["SCOPECRAFT_CLOUD_API_KEY"] == FAKE_KEY
+    )  # the caller's environment is unchanged
 
 
 def test_loading_the_config_hides_the_key_variable(tmp_path: Path) -> None:
@@ -69,7 +71,7 @@ def fake_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     _script(
         folder / "git",
         f'echo "args: $*" >> {log}\n'
-        f'echo "key: ${{GROQ_API_KEY:-absent}}" >> {log}\n'
+        f'echo "key: ${{SCOPECRAFT_CLOUD_API_KEY:-absent}}" >> {log}\n'
         f'case "$*" in *rev-parse*) echo {tmp_path} ;; *check-ignore*) exit 0 ;; esac\n',
     )
     monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
@@ -77,7 +79,7 @@ def fake_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_project_git_calls_get_no_key_and_no_fsmonitor(tmp_path: Path, fake_git: Path) -> None:
-    childenv.hide_variable("GROQ_API_KEY")  # as loading the config does (default name)
+    childenv.hide_variable("SCOPECRAFT_CLOUD_API_KEY")  # as loading the config does (default name)
     eff = make_project(tmp_path)  # resolving the profile runs git too
     assert eff.redaction_map is not None
     assert paths.git_work_tree(eff.redaction_map) == tmp_path
@@ -90,7 +92,7 @@ def test_project_git_calls_get_no_key_and_no_fsmonitor(tmp_path: Path, fake_git:
 
 
 def test_docs_git_gets_no_key(tmp_path: Path, fake_git: Path) -> None:
-    childenv.hide_variable("GROQ_API_KEY")
+    childenv.hide_variable("SCOPECRAFT_CLOUD_API_KEY")
     gitops.run_git(["--version"])
     assert "key: absent" in fake_git.read_text()
 
@@ -101,7 +103,8 @@ def test_docs_git_gets_no_key(tmp_path: Path, fake_git: Path) -> None:
 def _repo_with_hook(root: Path, log: Path) -> None:
     subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
     hook = _script(
-        root.parent / "fsmonitor-hook.sh", f'echo "ran key=$GROQ_API_KEY" >> {log}\nexit 1\n'
+        root.parent / "fsmonitor-hook.sh",
+        f'echo "ran key=$SCOPECRAFT_CLOUD_API_KEY" >> {log}\nexit 1\n',
     )
     subprocess.run(
         ["git", "-C", str(root), "config", "core.fsmonitor", str(hook)],
@@ -111,7 +114,7 @@ def _repo_with_hook(root: Path, log: Path) -> None:
 
 
 def test_a_project_fsmonitor_hook_never_runs_during_the_cloud_checks(tmp_path: Path) -> None:
-    childenv.hide_variable("GROQ_API_KEY")
+    childenv.hide_variable("SCOPECRAFT_CLOUD_API_KEY")
     eff = make_project(tmp_path)
     root = tmp_path / "acme-project"
     log = tmp_path / "hook.log"
@@ -142,7 +145,7 @@ def test_the_hook_test_would_catch_the_old_behaviour(tmp_path: Path) -> None:
 
 
 def test_the_default_key_variable_is_hidden_before_any_config_loads() -> None:
-    """M9 security review, finding 4: a fresh process hides `GROQ_API_KEY` from its
+    """M9 security review, finding 4: a fresh process hides `SCOPECRAFT_CLOUD_API_KEY` from its
     children even before (or without) a valid config. Git is required by Scopecraft,
     so the git tests above fail rather than skip when it is missing (finding 6)."""
     import subprocess
@@ -152,9 +155,9 @@ def test_the_default_key_variable_is_hidden_before_any_config_loads() -> None:
 
     assert CloudConfig().api_key_env == childenv.DEFAULT_KEY_VARIABLE
     code = (
-        "import os\nos.environ['GROQ_API_KEY'] = 'gsk_FAKE'\n"
+        "import os\nos.environ['SCOPECRAFT_CLOUD_API_KEY'] = 'gsk_FAKE'\n"
         "from scopecraft.util import childenv\n"
-        "print('GROQ_API_KEY' in childenv.child_env())"
+        "print('SCOPECRAFT_CLOUD_API_KEY' in childenv.child_env())"
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False"

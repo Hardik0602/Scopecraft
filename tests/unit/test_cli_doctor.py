@@ -11,13 +11,14 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
+from config_fixture import with_cloud, with_cloud_yaml, with_local, with_local_yaml
 from scopecraft import __version__, doctor
 from scopecraft.cli import app
 from scopecraft.config import registry as reg
 from scopecraft.config.models import GlobalConfig
 from scopecraft.doctor import Status
 
-FAKE_GROQ_KEY = "gsk_FAKE00000000000000000000000000000000000000000000000000"
+FAKE_GSK_KEY = "gsk_FAKE00000000000000000000000000000000000000000000000000"
 MODEL = "google/gemma-4-26b-a4b-qat"
 PID = "acme-widget-1a2b"
 
@@ -40,9 +41,9 @@ def _cloud_status(**overrides: Any) -> dict[str, Any]:
     """The proxy's /cloud/status reply when everything is fine."""
     data: dict[str, Any] = {
         "enabled": True,
-        "provider": "groq",
-        "models": ["openai/gpt-oss-120b"],
-        "keyVariable": "GROQ_API_KEY",
+        "provider": "acme-cloud",
+        "models": ["acme/remote-large"],
+        "keyVariable": "SCOPECRAFT_CLOUD_API_KEY",
         "keyPresent": True,
         "requireApproval": True,
         "approvalMode": "terminal",
@@ -51,7 +52,7 @@ def _cloud_status(**overrides: Any) -> dict[str, Any]:
         "modelList": {
             "status": 200,
             "clientBlocked": False,
-            "listed": {"openai/gpt-oss-120b": True},
+            "listed": {"acme/remote-large": True},
         },
     }
     data.update(overrides)
@@ -111,7 +112,7 @@ def config_file(isolated_env: Path) -> Path:
     (home / "redaction").mkdir(parents=True)
     (home / "redaction" / "default.yaml").write_text("terms: []\n")
     path = home / "config.yaml"
-    path.write_text("instance:\n  release: brazil\n")
+    path.write_text(with_local_yaml(with_cloud_yaml("instance:\n  release: brazil\n"), MODEL))
     return path
 
 
@@ -182,10 +183,10 @@ def test_doctor_never_prints_key_value(
     monkeypatch: pytest.MonkeyPatch,
     mock_http: Callable[[Handler], None],
 ) -> None:
-    monkeypatch.setenv("GROQ_API_KEY", FAKE_GROQ_KEY)
+    monkeypatch.setenv("SCOPECRAFT_CLOUD_API_KEY", FAKE_GSK_KEY)
     result = runner.invoke(app, ["doctor", "--project-dir", str(tmp_path)])
-    assert "$GROQ_API_KEY is set" in result.output
-    assert FAKE_GROQ_KEY not in result.output
+    assert "$SCOPECRAFT_CLOUD_API_KEY is set" in result.output
+    assert FAKE_GSK_KEY not in result.output
     assert "FAKE000" not in result.output
 
 
@@ -204,7 +205,7 @@ def test_doctor_invalid_project_fails(
 
 def test_local_server_unreachable_is_warning(mock_http: Callable[[Handler], None]) -> None:
     mock_http(_refused)
-    check = doctor.check_local_server(GlobalConfig())
+    check = doctor.check_local_server(_LOCAL)
     assert check.status is Status.WARN
     assert "not reachable" in check.detail
     assert "16384" in check.fix
@@ -212,7 +213,7 @@ def test_local_server_unreachable_is_warning(mock_http: Callable[[Handler], None
 
 def test_local_server_model_not_loaded(mock_http: Callable[[Handler], None]) -> None:
     mock_http(lambda _r: httpx.Response(200, json={"data": [{"id": "qwen-other"}]}))
-    check = doctor.check_local_server(GlobalConfig())
+    check = doctor.check_local_server(_LOCAL)
     assert check.status is Status.WARN
     assert "not listed" in check.detail
     assert "qwen-other" in check.detail
@@ -226,16 +227,17 @@ def test_local_server_bad_replies(
     mock_http: Callable[[Handler], None], response: httpx.Response
 ) -> None:
     mock_http(lambda _r: response)
-    assert doctor.check_local_server(GlobalConfig()).status is Status.WARN
+    assert doctor.check_local_server(_LOCAL).status is Status.WARN
 
 
 def test_loaded_with_enough_context(mock_http: Callable[[Handler], None]) -> None:
-    check = doctor.check_local_server(GlobalConfig())
+    check = doctor.check_local_server(_LOCAL)
     assert check.status is Status.OK
     assert check.detail.endswith(f"serves {MODEL}, loaded with 16386 context")
 
 
-_UNMANAGED = GlobalConfig.model_validate({"local": {"manageLoading": False}})
+_LOCAL = GlobalConfig.model_validate(with_local(model=MODEL))
+_UNMANAGED = GlobalConfig.model_validate({"local": {"model": MODEL, "manageLoading": False}})
 
 
 def test_loaded_with_too_little_context(mock_http: Callable[[Handler], None]) -> None:
@@ -246,7 +248,7 @@ def test_loaded_with_too_little_context(mock_http: Callable[[Handler], None]) ->
     assert "at least 16384" in check.fix
     assert "default" in check.fix
     # With the proxy managing loads (the default, M10b) it reloads it: not a problem.
-    managed = doctor.check_local_server(GlobalConfig())
+    managed = doctor.check_local_server(_LOCAL)
     assert managed.status is Status.OK and "the proxy loads it" in managed.detail
 
 
@@ -256,7 +258,7 @@ def test_downloaded_but_not_loaded(mock_http: Callable[[Handler], None]) -> None
     assert check.status is Status.WARN
     assert "not loaded" in check.detail
     assert "default" in check.fix
-    managed = doctor.check_local_server(GlobalConfig())
+    managed = doctor.check_local_server(_LOCAL)
     assert managed.status is Status.OK
     assert "not loaded yet; the proxy loads it with a context length of 16384" in managed.detail
 
@@ -278,7 +280,7 @@ def test_context_unknown_is_not_a_problem(
         return reply if request.url.path == "/api/v0/models" else _models_ok(request)
 
     mock_http(handler)
-    check = doctor.check_local_server(GlobalConfig())
+    check = doctor.check_local_server(_LOCAL)
     assert check.status is Status.OK
     assert "loaded context length not checked" in check.detail
 
@@ -293,7 +295,9 @@ def test_endpoint_without_v1_skips_the_context_check(
         return httpx.Response(200, json={"data": [{"id": MODEL}]})
 
     mock_http(handler)
-    config = GlobalConfig.model_validate({"local": {"endpoint": "http://127.0.0.1:9000/openai"}})
+    config = GlobalConfig.model_validate(
+        {"local": {"model": MODEL, "endpoint": "http://127.0.0.1:9000/openai"}}
+    )
     check = doctor.check_local_server(config)
     assert check.status is Status.OK
     assert seen == ["/openai/models"]
@@ -353,10 +357,10 @@ def test_proxy_ipv6_listen_url(mock_http: Callable[[Handler], None]) -> None:
 
 
 def test_cloud_key_missing_and_disabled() -> None:
-    env_mode = GlobalConfig.model_validate({"cloud": {"apiKeyKeychainService": ""}})
+    env_mode = GlobalConfig.model_validate(with_cloud({"cloud": {"apiKeyKeychainService": ""}}))
     missing = doctor.check_cloud_key(env_mode)
     assert missing.status is Status.WARN
-    assert "GROQ_API_KEY" in missing.detail
+    assert "SCOPECRAFT_CLOUD_API_KEY" in missing.detail
     disabled = doctor.check_cloud_key(GlobalConfig.model_validate({"cloud": {"enabled": False}}))
     assert disabled.status is Status.SKIP
 
@@ -364,7 +368,7 @@ def test_cloud_key_missing_and_disabled() -> None:
 def test_cloud_key_uses_configured_name(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ACME_TEST_KEY", "gsk_FAKE0000000000000000000000000000000000")
     config = GlobalConfig.model_validate(
-        {"cloud": {"apiKeyEnv": "ACME_TEST_KEY", "apiKeyKeychainService": ""}}
+        with_cloud({"cloud": {"apiKeyEnv": "ACME_TEST_KEY", "apiKeyKeychainService": ""}})
     )
     check = doctor.check_cloud_key(config)
     assert check.status is Status.OK
@@ -373,16 +377,16 @@ def test_cloud_key_uses_configured_name(monkeypatch: pytest.MonkeyPatch) -> None
 
 def test_cloud_key_from_the_keychain_is_not_read_by_doctor() -> None:
     """M9 (F7): the proxy reads the Keychain; doctor only says so (no prompt, no key)."""
-    check = doctor.check_cloud_key(GlobalConfig())
+    check = doctor.check_cloud_key(GlobalConfig.model_validate(with_cloud()))
     assert check.status is Status.OK
-    assert "Keychain item 'groq'" in check.detail and "not checked here" in check.detail
+    assert "Keychain item 'scopecraft-cloud'" in check.detail and "not checked here" in check.detail
 
 
 def test_cloud_key_variable_set_while_the_keychain_is_used_warns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("GROQ_API_KEY", "gsk_FAKE0000000000000000000000000000000000")
-    check = doctor.check_cloud_key(GlobalConfig())
+    monkeypatch.setenv("SCOPECRAFT_CLOUD_API_KEY", "gsk_FAKE0000000000000000000000000000000000")
+    check = doctor.check_cloud_key(GlobalConfig.model_validate(with_cloud()))
     assert check.status is Status.WARN
     assert "can be read by other programs" in check.detail
     assert "FAKE" not in check.format()
@@ -462,7 +466,7 @@ def _cloud_check(
         return reply
 
     mock_http(handler)
-    check = doctor.check_cloud(GlobalConfig.model_validate(config or {}))
+    check = doctor.check_cloud(GlobalConfig.model_validate(with_cloud(config)))
     assert all(r.url.host == "127.0.0.1" for r in seen)  # doctor never calls the provider
     return check
 
@@ -470,13 +474,31 @@ def _cloud_check(
 def test_cloud_ok(mock_http: Callable[[Handler], None]) -> None:
     check = _cloud_check(mock_http, httpx.Response(200, json=_cloud_status()))
     assert check.status is doctor.Status.OK
-    assert "openai/gpt-oss-120b" in check.detail and "1200 of 200000" in check.detail
+    assert "acme/remote-large" in check.detail and "1200 of 200000" in check.detail
+
+
+def test_no_main_model_fails_with_the_fix() -> None:
+    check = doctor.check_local_server(GlobalConfig())
+    assert check.status is doctor.Status.FAIL
+    assert "no main local model is set" in check.detail
+    assert "scopecraft models set --main" in check.fix
 
 
 def test_cloud_disabled_is_skipped(mock_http: Callable[[Handler], None]) -> None:
     mock_http(_refused)
     check = doctor.check_cloud(GlobalConfig.model_validate({"cloud": {"enabled": False}}))
     assert check.status is doctor.Status.SKIP
+
+
+def test_no_provider_set_up_is_skipped_without_asking_anyone(
+    mock_http: Callable[[Handler], None],
+) -> None:
+    mock_http(_refused)  # neither the proxy nor anything else is asked
+    cloud = doctor.check_cloud(GlobalConfig())
+    assert cloud.status is doctor.Status.SKIP
+    assert "no cloud provider set up" in cloud.detail and "scopecraft models set" in cloud.fix
+    key = doctor.check_cloud_key(GlobalConfig())
+    assert key.status is doctor.Status.SKIP and "no key is needed" in key.detail
 
 
 def test_cloud_skipped_when_the_proxy_is_not_running(mock_http: Callable[[Handler], None]) -> None:
@@ -487,19 +509,19 @@ def test_cloud_skipped_when_the_proxy_is_not_running(mock_http: Callable[[Handle
 def test_cloud_key_missing_in_the_proxy(mock_http: Callable[[Handler], None]) -> None:
     reply = httpx.Response(200, json=_cloud_status(keyPresent=False, modelList=None))
     check = _cloud_check(mock_http, reply)
-    assert check.status is doctor.Status.WARN and "Keychain item 'groq'" in check.detail
+    assert check.status is doctor.Status.WARN and "Keychain item 'scopecraft-cloud'" in check.detail
 
 
 def test_cloud_model_not_listed_fails(mock_http: Callable[[Handler], None]) -> None:
     listing = {
         "status": 200,
         "clientBlocked": False,
-        "listed": {"openai/gpt-oss-120b": True, "openai/gpt-oss-20b": False},
+        "listed": {"acme/remote-large": True, "acme/remote-small": False},
     }
     reply = httpx.Response(200, json=_cloud_status(modelList=listing))
-    check = _cloud_check(mock_http, reply, {"cloud": {"fallbackModels": ["openai/gpt-oss-20b"]}})
+    check = _cloud_check(mock_http, reply, {"cloud": {"fallbackModels": ["acme/remote-small"]}})
     assert check.status is doctor.Status.FAIL
-    assert "openai/gpt-oss-20b" in check.detail and "openai/gpt-oss-120b" not in check.detail
+    assert "acme/remote-small" in check.detail and "acme/remote-large" not in check.detail
 
 
 def test_cloud_key_rejected_fails(mock_http: Callable[[Handler], None]) -> None:
@@ -515,7 +537,10 @@ def test_cloud_firewall_block_is_not_a_key_problem(mock_http: Callable[[Handler]
 
 
 def test_cloud_provider_unreachable(mock_http: Callable[[Handler], None]) -> None:
-    listing = {"error": "unreachable", "message": "the cloud provider (groq) is not reachable"}
+    listing = {
+        "error": "unreachable",
+        "message": "the cloud provider (acme-cloud) is not reachable",
+    }
     check = _cloud_check(mock_http, httpx.Response(200, json=_cloud_status(modelList=listing)))
     assert check.status is doctor.Status.WARN and "not reachable" in check.detail
 
@@ -534,7 +559,7 @@ def test_cloud_status_sends_the_local_token(mock_http: Callable[[Handler], None]
 
     mock_http(handler)
     doctor.check_cloud(
-        GlobalConfig.model_validate({"proxy": {"localToken": "local-FAKE-token-001"}})
+        GlobalConfig.model_validate(with_cloud({"proxy": {"localToken": "local-FAKE-token-001"}}))
     )
     assert seen[0].headers["X-Scopecraft-Token"] == "local-FAKE-token-001"
 
@@ -555,7 +580,7 @@ def test_doctor_in_the_home_folder_is_not_a_project(
 
 
 def _with_second(second: str) -> GlobalConfig:
-    return GlobalConfig.model_validate({"local": {"secondModel": second}})
+    return GlobalConfig.model_validate({"local": {"model": MODEL, "secondModel": second}})
 
 
 def test_second_model_served_is_ok(mock_http: Callable[[Handler], None]) -> None:
@@ -582,6 +607,6 @@ def test_doctor_lists_the_second_model_only_when_set(
 ) -> None:
     names = [c.name for c in doctor.run_doctor(tmp_path, config_path=config_file)]
     assert "second local model" not in names
-    config_file.write_text("local:\n  secondModel: other-model\n")
+    config_file.write_text(f"local:\n  model: {MODEL}\n  secondModel: other-model\n")
     checks = _by_name(doctor.run_doctor(tmp_path, config_path=config_file))
     assert checks["second local model"].status is Status.OK

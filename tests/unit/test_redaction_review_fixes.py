@@ -762,9 +762,9 @@ def test_unknown_profile_key_name_is_not_shown() -> None:
 def test_paths_do_not_expand_environment_variables(monkeypatch: pytest.MonkeyPatch) -> None:
     from scopecraft.util.paths import expand
 
-    monkeypatch.setenv("GROQ_API_KEY", "gsk_FAKE00000000000000000000000000000000000000")
-    assert "gsk_" not in str(expand("$GROQ_API_KEY/map.json"))
-    assert "gsk_" not in str(expand("${GROQ_API_KEY}"))
+    monkeypatch.setenv("SCOPECRAFT_CLOUD_API_KEY", "gsk_FAKE00000000000000000000000000000000000000")
+    assert "gsk_" not in str(expand("$SCOPECRAFT_CLOUD_API_KEY/map.json"))
+    assert "gsk_" not in str(expand("${SCOPECRAFT_CLOUD_API_KEY}"))
 
 
 # === final security review (2026-11-28, /security-review a1e2e6b..HEAD) =================

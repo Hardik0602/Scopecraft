@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from config_fixture import with_cloud
 from scopecraft.config import registry as reg
 from scopecraft.config.loader import effective_config
 from scopecraft.config.models import GlobalConfig
@@ -112,7 +113,7 @@ def test_resolve_known_project(tmp_path: Path) -> None:
     ctx = reg.resolve_project(PID, registry=target)
     assert ctx.identified
     assert ctx.allow_cloud is True
-    assert effective_config(GlobalConfig(), ctx).cloud_allowed is True
+    assert effective_config(GlobalConfig.model_validate(with_cloud()), ctx).cloud_allowed is True
 
 
 def test_resolve_no_id(tmp_path: Path) -> None:

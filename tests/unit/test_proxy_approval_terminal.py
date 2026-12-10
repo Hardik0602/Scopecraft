@@ -53,7 +53,7 @@ def _info(**overrides: Any) -> ApprovalInfo:
     data: dict[str, Any] = {
         "project_id": "acme-widget-1a2b",
         "project_name": "Acme Widgets",
-        "models": ("openai/gpt-oss-120b", "openai/gpt-oss-20b"),
+        "models": ("acme/remote-large", "acme/remote-small"),
         "trigger": "user_request",
         "est_tokens": 1234,
         "counts": {"TABLE": 2, "HOST": 1},
@@ -108,7 +108,7 @@ async def test_prompt_shows_project_models_counts_and_payload() -> None:
     await _ask_and_type(approvals, keyboard, "n")
     text = out.getvalue()
     assert "'Acme Widgets' (acme-widget-1a2b)" in text
-    assert "openai/gpt-oss-120b, then openai/gpt-oss-20b" in text
+    assert "acme/remote-large, then acme/remote-small" in text
     assert "1 HOST, 2 TABLE" in text and "about 1234 tokens" in text
     assert '"content": "Explain <TABLE_1>"' in text
     assert "trigger user_request" in text
@@ -243,7 +243,7 @@ async def test_a_log_line_below_the_prompt_brings_the_question_back() -> None:
     await _until(lambda: "(still waiting" in out.getvalue())
     added = out.getvalue()[len(shown) :]
     assert added.count("(still waiting for the cloud request above)") == 1
-    assert "openai/gpt-oss-120b, then openai/gpt-oss-20b" in added
+    assert "acme/remote-large, then acme/remote-small" in added
     assert "<TABLE_1>" not in added  # not the payload again
     clock.now += 1.1  # past the grace of the first prompt; the reprint did not restart it
     keyboard.type("y")

@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from config_fixture import with_cloud
 from scopecraft.config.loader import effective_config, load_project
 from scopecraft.config.models import GlobalConfig
 
@@ -24,7 +25,7 @@ def _project(root: Path, **overrides: Any) -> Path:
 
 
 def _global(**sections: Any) -> GlobalConfig:
-    return GlobalConfig.model_validate(sections)
+    return GlobalConfig.model_validate(with_cloud(sections))
 
 
 def test_release_inherits_when_null(tmp_path: Path) -> None:
@@ -137,17 +138,17 @@ def test_no_warning_outside_git(tmp_path: Path) -> None:
 
 
 def test_allowed_cloud_models_empty_means_all_configured(tmp_path: Path) -> None:
-    cfg = _global(cloud={"fallbackModels": ["openai/gpt-oss-20b"]})
+    cfg = _global(cloud={"fallbackModels": ["acme/remote-small"]})
     eff = effective_config(cfg, load_project(_project(tmp_path)))
-    assert eff.cloud_models == ("openai/gpt-oss-120b", "openai/gpt-oss-20b")
+    assert eff.cloud_models == ("acme/remote-large", "acme/remote-small")
     assert eff.cloud_allowed is True
 
 
 def test_allowed_cloud_models_narrow_and_keep_config_order(tmp_path: Path) -> None:
-    cfg = _global(cloud={"fallbackModels": ["openai/gpt-oss-20b", "qwen/qwen3.8-27b"]})
-    project = _project(tmp_path, allowedCloudModels=["qwen/qwen3.8-27b", "openai/gpt-oss-120b"])
+    cfg = _global(cloud={"fallbackModels": ["acme/remote-small", "qwen/qwen3.8-27b"]})
+    project = _project(tmp_path, allowedCloudModels=["qwen/qwen3.8-27b", "acme/remote-large"])
     eff = effective_config(cfg, load_project(project))
-    assert eff.cloud_models == ("openai/gpt-oss-120b", "qwen/qwen3.8-27b")
+    assert eff.cloud_models == ("acme/remote-large", "qwen/qwen3.8-27b")
 
 
 def test_no_allowed_cloud_model_blocks_cloud(tmp_path: Path) -> None:

@@ -7,13 +7,18 @@ The real values are never read: ``delenv`` only removes them for the test.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
 from docs_fixture import DocsRepo, seed_brazil, use_fixture_repo
 
-KEY_VARIABLES = ("GROQ_API_KEY", "NVIDIA_API_KEY", "OPENROUTER_API_KEY")
+
+def _key_variables() -> list[str]:
+    """Every variable that may hold a cloud key: the default name and any `*_API_KEY`."""
+    names = {name for name in os.environ if name.upper().endswith("_API_KEY")}
+    return sorted(names | {"SCOPECRAFT_CLOUD_API_KEY"})
 
 
 @pytest.fixture(autouse=True)
@@ -23,7 +28,7 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("SCOPECRAFT_CONFIG", raising=False)
-    for name in KEY_VARIABLES:
+    for name in _key_variables():
         monkeypatch.delenv(name, raising=False)
     # Doctor runs `opencode models`; tests must never start the user's real OpenCode.
     # Tests of that check install a fake script instead (test_doctor_opencode.py).

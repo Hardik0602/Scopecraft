@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import typer
+from pydantic import ValidationError
 
 from scopecraft import __version__
 from scopecraft.config.loader import (
@@ -19,7 +20,7 @@ from scopecraft.config.loader import (
     load_global,
     load_project,
 )
-from scopecraft.config.models import GlobalConfig, split_listen
+from scopecraft.config.models import CloudConfig, GlobalConfig, split_listen
 from scopecraft.config.registry import RegistryError
 from scopecraft.doctor import Status, check_local_server, check_second_model, run_doctor
 from scopecraft.mcp.server import run_stdio
@@ -218,6 +219,7 @@ def init(
     overwritten). Rerun it to change settings; the project id is kept.
     """
     config = _load_config()
+    _require_main_model(config)
     root = paths.expand(project_dir)
     try:
         previous = existing_project(root) if root.is_dir() else None
@@ -363,7 +365,19 @@ _NoSecondOption = Annotated[bool, typer.Option("--no-second", help="Use no secon
 _MainOption = Annotated[
     str | None, typer.Option("--main", help="Main local model id, as LM Studio's server lists it.")
 ]
-_CloudOption = Annotated[str | None, typer.Option("--cloud", help="Cloud model id.")]
+_CloudOption = Annotated[
+    str | None, typer.Option("--cloud", help="Cloud model id, as your cloud provider names it.")
+]
+_CloudUrlOption = Annotated[
+    str | None,
+    typer.Option(
+        "--cloud-url",
+        help="Your cloud provider's OpenAI-compatible API address (https://...).",
+    ),
+]
+_NoCloudOption = Annotated[
+    bool, typer.Option("--no-cloud", help="Use no cloud model: everything stays local.")
+]
 
 
 def _show_served(endpoint: str, served: list[str] | None) -> None:
@@ -397,16 +411,62 @@ def _ask_model(
                 return served[number - 1]
             typer.echo(f"Pick a number from 1 to {len(served)}, or type an id.")
             continue
-        if not answer or any(char.isspace() for char in answer):
+        if not answer:
+            typer.echo("Pick a model: type its number from the list, or its id.")
+            continue
+        if any(char.isspace() for char in answer):
             typer.echo("A model id has no spaces; copy it as LM Studio lists it.")
             continue
         return answer
 
 
-def _check_flags(second: str | None, no_second: bool) -> None:
+def _check_flags(
+    second: str | None,
+    no_second: bool,
+    cloud: str | None = None,
+    cloud_url: str | None = None,
+    no_cloud: bool = False,
+) -> None:
     if second is not None and no_second:
         typer.echo("Error: use --second or --no-second, not both.", err=True)
         raise typer.Exit(code=1)
+    if no_cloud and (cloud is not None or cloud_url is not None):
+        typer.echo("Error: use --cloud/--cloud-url or --no-cloud, not both.", err=True)
+        raise typer.Exit(code=1)
+    if cloud_url is not None and (problem := _cloud_url_problem(cloud_url)):
+        typer.echo(f"Error: --cloud-url {problem}", err=True)
+        raise typer.Exit(code=1)
+
+
+def _cloud_url_problem(url: str) -> str:
+    """Why `url` cannot be a cloud API address, or "" when it can."""
+    try:
+        CloudConfig(base_url=url)
+    except ValidationError as exc:
+        return str(exc.errors()[0].get("msg", "is not a valid https address"))
+    return "" if url else "must not be empty"
+
+
+_KEEP = "keep"
+
+
+def _ask_cloud_url(configured: bool) -> str | None:
+    """Ask for the cloud provider's API address: the address, "" for no cloud, or None
+    to keep the current one (offered only when a cloud model is set up)."""
+    hint = "Enter keeps the current one, - for none" if configured else "- for none"
+    while True:
+        answer = _ask_text(
+            f"Cloud provider's API address (OpenAI-compatible, https://...; {hint})",
+            _KEEP if configured else "-",
+        )
+        if configured and answer == _KEEP:
+            return None
+        if answer in {"-", ""}:
+            return ""
+        problem = _cloud_url_problem(answer)
+        if not problem:
+            return answer
+        typer.echo(f"That address {problem}.")
 
 
 def _note_unserved(choice: ModelChoice, served: list[str] | None) -> None:
@@ -429,20 +489,53 @@ def _pick_models(
     no_second: bool,
     cloud: str | None,
     ask: bool,
+    cloud_url: str | None = None,
+    no_cloud: bool = False,
 ) -> ModelChoice:
-    """Flags win; questions only for what the flags leave open, and only when `ask`."""
+    """Flags win; questions only for what the flags leave open, and only when `ask`.
+
+    The cloud is optional and the user's own choice of provider: an API address and a
+    model id at it. `defaults.cloud` set means one is set up now; its address is kept
+    unless a new one is given.
+    """
     if ask and main is None:
-        main = _ask_model("Main local model", served, defaults.main)
+        main = _ask_model("Main local model", served, defaults.main or None)
     if ask and second is None and not no_second:
         second = _ask_model("Second local model", served, defaults.second, optional=True)
         no_second = second is None
-    if ask and cloud is None:
-        cloud = _ask_model("Cloud model", None, defaults.cloud)
+    set_up_now = defaults.cloud is not None
+    if ask and cloud_url is None and not no_cloud:
+        cloud_url = _ask_cloud_url(set_up_now)
+        no_cloud = cloud_url == ""
+    model: str | None
+    if no_cloud:
+        url: str | None = "" if set_up_now else None  # nothing to remove otherwise
+        model = None
+    else:
+        url = cloud_url
+        has_address = bool(url) or (url is None and set_up_now)
+        if has_address and ask and cloud is None:
+            cloud = _ask_model("Cloud model id at that provider", None, defaults.cloud)
+        model = cloud if cloud is not None else (defaults.cloud if has_address else None)
+        if model is not None and not has_address:
+            _cloud_flag_error("--cloud-url (your provider's API address)")
+        if has_address and model is None:
+            _cloud_flag_error("--cloud (the model id at your provider)")
     return ModelChoice(
         main=main if main is not None else defaults.main,
         second=None if no_second else (second if second is not None else defaults.second),
-        cloud=cloud if cloud is not None else defaults.cloud,
+        cloud=model,
+        cloud_url=url,
     )
+
+
+def _cloud_flag_error(missing: str) -> None:
+    typer.echo(
+        f"Error: a cloud model needs an API address and a model id; add {missing}, "
+        "or use --no-cloud.",
+        err=True,
+    )
+    raise typer.Exit(code=1)
 
 
 @app.command()
@@ -454,17 +547,20 @@ def setup(
     second: _SecondOption = None,
     no_second: _NoSecondOption = False,
     cloud: _CloudOption = None,
+    cloud_url: _CloudUrlOption = None,
+    no_cloud: _NoCloudOption = False,
     yes: Annotated[
         bool, typer.Option("--yes", "-y", help="Do not ask: use the flags and the defaults.")
     ] = False,
 ) -> None:
-    """Create ~/.scopecraft/config.yaml: release and the three model names.
+    """Create ~/.scopecraft/config.yaml: release, local models and optional cloud model.
 
-    Lists the models LM Studio serves so you can pick by number. Also copies the
+    Lists the models LM Studio serves so you can pick by number. The cloud model is
+    optional and from any OpenAI-compatible provider you choose. Also copies the
     redaction profile template if there is none. Never overwrites an existing config:
     change the models later with `scopecraft models set`.
     """
-    _check_flags(second, no_second)
+    _check_flags(second, no_second, cloud, cloud_url, no_cloud)
     target = paths.global_config_path()
     if target.exists():
         typer.echo(
@@ -477,8 +573,18 @@ def setup(
         typer.echo("Error: no terminal to ask in; pass the values as flags with --yes.", err=True)
         raise typer.Exit(code=1)
     template = GlobalConfig()
-    defaults = ModelChoice(template.local.model, None, template.cloud.model)
     served = served_models(template.local.endpoint)
+    if main is None and not interactive:
+        # No model is built in, so --yes cannot take a default for it.
+        offer = f": one LM Studio serves, e.g. {', '.join(served)}" if served else ""
+        typer.echo(
+            f"Error: no main local model given. Pass --main with its id{offer} "
+            "(docs/setup.md step 4).",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    # Suggest the first model LM Studio serves, so Return picks one that works.
+    defaults = ModelChoice(served[0] if served else "", None, None, None)
     if interactive:
         _show_served(template.local.endpoint, served)
         if release is None:
@@ -494,6 +600,8 @@ def setup(
         no_second=no_second,
         cloud=cloud,
         ask=interactive,
+        cloud_url=cloud_url,
+        no_cloud=no_cloud,
     )
     try:
         written = create_global_config(release or template.instance.release, choice)
@@ -509,12 +617,36 @@ def setup(
         f"Next: add your company terms to {written.profile_path} (docs/setup.md step 6). "
         "Change the models any time with `scopecraft models set`."
     )
+    _note_cloud_key(choice, template.cloud)
 
 
 def _print_choice(choice: ModelChoice) -> None:
     typer.echo(f"  main local model:   {choice.main}")
     typer.echo(f"  second local model: {choice.second or 'none'}")
-    typer.echo(f"  cloud model:        {choice.cloud}")
+    typer.echo(f"  cloud model:        {_cloud_text(choice)}")
+
+
+def _cloud_text(choice: ModelChoice) -> str:
+    if choice.cloud is None:
+        return "none (everything stays local)"
+    return f"{choice.cloud} at {choice.cloud_url}" if choice.cloud_url else choice.cloud
+
+
+def _note_cloud_key(choice: ModelChoice, cloud: CloudConfig) -> None:
+    """After a cloud model is chosen: where the proxy will look for the user's own key."""
+    if choice.cloud is None:
+        return
+    if cloud.api_key_keychain_service:
+        typer.echo(
+            f"Cloud key: the proxy reads your provider's API key from {key_label(cloud)}. "
+            "Store it there as docs/setup.md step 6 shows, then test the cloud model "
+            "before relying on it."
+        )
+    else:
+        typer.echo(
+            f"Cloud key: the proxy reads your provider's API key from ${cloud.api_key_env}. "
+            "Test the cloud model before relying on it."
+        )
 
 
 models_app = typer.Typer(
@@ -525,7 +657,8 @@ app.add_typer(models_app, name="models")
 
 
 def _current_choice(config: GlobalConfig) -> ModelChoice:
-    return ModelChoice(config.local.model, config.local.second_model, config.cloud.model)
+    # The cloud address is not read here (only the cloud client reads it); None keeps it.
+    return ModelChoice(config.local.model, config.local.second_model, config.cloud.model or None)
 
 
 @models_app.callback()
@@ -551,11 +684,11 @@ def models_show() -> None:
 
     typer.echo(f"main local model:   {choice.main}{local_state(choice.main)}")
     typer.echo(f"second local model: {choice.second or 'none'}{local_state(choice.second)}")
-    typer.echo(f"cloud model:        {choice.cloud}")
+    typer.echo(f"cloud model:        {_cloud_text(choice)}")
     running = running_models(config)
     if running is None:
         typer.echo("proxy: not running (or too old to report its models)")
-    elif running == choice:
+    elif running.same_models(choice):
         typer.echo("proxy: running with these models")
     else:
         typer.echo(
@@ -571,19 +704,32 @@ def models_set(
     second: _SecondOption = None,
     no_second: _NoSecondOption = False,
     cloud: _CloudOption = None,
+    cloud_url: _CloudUrlOption = None,
+    no_cloud: _NoCloudOption = False,
 ) -> None:
-    """Change the model names. With no flags it asks, listing what LM Studio serves.
+    """Change the models. With no flags it asks, listing what LM Studio serves.
+
+    The cloud model is optional and from any OpenAI-compatible provider you choose:
+    give its API address (`--cloud-url`) and model id (`--cloud`), or `--no-cloud`.
 
     Keeps every comment in config.yaml (a copy of the old file is kept as
     config.yaml.bak), then updates the model list in each registered project's
     opencode.json. Restart the proxy afterwards.
     """
-    _check_flags(second, no_second)
+    _check_flags(second, no_second, cloud, cloud_url, no_cloud)
     config = _load_config()
-    any_flag = main is not None or second is not None or no_second or cloud is not None
+    any_flag = (
+        main is not None
+        or second is not None
+        or no_second
+        or cloud is not None
+        or cloud_url is not None
+        or no_cloud
+    )
     if not any_flag and not _stdin_is_terminal():
         typer.echo(
-            "Error: no terminal to ask in; pass --main, --second/--no-second or --cloud.",
+            "Error: no terminal to ask in; pass --main, --second/--no-second, "
+            "--cloud-url and --cloud, or --no-cloud.",
             err=True,
         )
         raise typer.Exit(code=1)
@@ -599,6 +745,8 @@ def models_set(
         no_second=no_second,
         cloud=cloud,
         ask=not any_flag,
+        cloud_url=cloud_url,
+        no_cloud=no_cloud,
     )
     if choice == current:
         typer.echo("No change to the models.")
@@ -614,6 +762,8 @@ def models_set(
     typer.echo(f"Saved in {paths.global_config_path()} (old copy: config.yaml.bak):")
     _print_choice(choice)
     _note_unserved(choice, served)
+    if choice.cloud is not None and (choice.cloud != current.cloud or choice.cloud_url):
+        _note_cloud_key(choice, new_config.cloud)
     _report_refresh(new_config)
     typer.echo(
         "Next: restart the proxy (Ctrl-C in its window, then `scopecraft proxy start`) and "
@@ -943,6 +1093,19 @@ proxy_app = typer.Typer(
 app.add_typer(proxy_app, name="proxy")
 
 
+def _require_main_model(config: GlobalConfig) -> None:
+    """Stop with a clear message when no main local model is set (none is built in)."""
+    if config.local.model:
+        return
+    typer.echo(
+        "Error: no main local model is set. Run `scopecraft setup`, or "
+        "`scopecraft models set --main <id>` with an id LM Studio serves "
+        "(docs/setup.md steps 4 and 5).",
+        err=True,
+    )
+    raise typer.Exit(code=1)
+
+
 def _url_host(host: str) -> str:
     return f"[{host}]" if ":" in host else host
 
@@ -952,6 +1115,11 @@ def _cloud_summary(config: GlobalConfig, loaded: LoadedKey) -> str:
     cloud = config.cloud
     if not cloud.enabled:
         return "disabled (cloud.enabled: false); every request is served by the local model"
+    if not cloud.configured:
+        return (
+            "not set up (no cloud.baseUrl / cloud.model); every request is served by the "
+            "local model. Add your own provider with `scopecraft models set`"
+        )
     key = {
         "keychain": f"key from {key_label(cloud)}",
         "environment": f"key from {key_label(cloud)} (readable by other programs)",
@@ -961,7 +1129,7 @@ def _cloud_summary(config: GlobalConfig, loaded: LoadedKey) -> str:
         if cloud.require_approval
         else "approval OFF (cloud.requireApproval: false)"
     )
-    return f"{cloud.provider} {', '.join(cloud.models)}; {key}; {approval}"
+    return f"{cloud.provider_label} {', '.join(cloud.models)}; {key}; {approval}"
 
 
 def _approval_front_end() -> Callable[[CloudRuntime], None]:
@@ -991,6 +1159,7 @@ def proxy_start(
     except ConfigError as exc:
         typer.echo(exc.format(), err=True)
         raise typer.Exit(code=1) from None
+    _require_main_model(config)
     host, port = split_listen(config.proxy.listen)
     base = f"http://{_url_host(host)}:{port}"
     cloud = config.cloud
@@ -1012,7 +1181,7 @@ def proxy_start(
         raise typer.Exit(code=1) from None
 
     loaded = LoadedKey(None, "none")
-    if cloud.enabled:
+    if cloud.enabled and cloud.configured:
         if cloud.api_key_keychain_service:
             typer.echo(
                 f"Reading the cloud key from {key_label(cloud)} "

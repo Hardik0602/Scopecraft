@@ -19,8 +19,8 @@ Never use real client code, company names, instance hosts or keys. Never read `.
 
 ## Fake secrets
 - Shape them like real formats so detectors fire, but mark them fake: `nvapi-FAKE000000000000000000000000000000000000000000000000000000`, `gsk_FAKE00000000000000000000000000000000000000000000000000`, `Bearer FAKE.TOKEN.VALUE`, `password = "FAKE-p@ss-001"`, a PEM block whose body starts `FAKEKEY`.
-- In tests set the key with `monkeypatch.setenv("GROQ_API_KEY", "gsk_FAKE...")`. Never read the real environment variable.
-- Mock all HTTP with `respx` or `httpx.MockTransport`. No test calls the real cloud endpoint (Groq) or LM Studio unless marked `@pytest.mark.network` and skipped by default.
+- In tests set the key with `monkeypatch.setenv("SCOPECRAFT_CLOUD_API_KEY", "gsk_FAKE...")`. Never read the real environment variable.
+- Mock all HTTP with `respx` or `httpx.MockTransport`. No test calls a real cloud endpoint or LM Studio; tests that need the cloud route use the made-up provider in `tests/config_fixture.py` unless marked `@pytest.mark.network` and skipped by default.
 
 ## Seeded-leak corpus (M0 S8, M5)
 - Location: `tests/fixtures/leak_corpus/`. Each file is a realistic ServiceNow script (Business Rule, Script Include, Client Script, REST message) using the names above.

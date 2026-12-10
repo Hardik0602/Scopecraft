@@ -58,5 +58,5 @@ For tagging a Scopecraft version and handing it to other people. Tick each item 
 - [ ] Remove the tester's GitHub access if you added them as a collaborator.
 
 ## Rules that do not change with a release
-- Before allowing cloud use for a client's project, check that the client's contract allows sending redacted code to Groq; otherwise keep `allowCloud: false`.
-- Re-read Groq's terms if they change (last checked 2026-12-10, D5).
+- Before allowing cloud use for a client's project, check that the client's contract allows sending redacted code to the cloud provider the user chose; otherwise keep `allowCloud: false`.
+- Tell users to read their own cloud provider's terms; no provider is built in (D26).

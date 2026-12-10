@@ -18,6 +18,7 @@ from typing import Any
 import httpx
 import pytest
 
+from config_fixture import with_cloud
 from scopecraft.config import registry as reg
 from scopecraft.config.models import GlobalConfig
 from scopecraft.proxy import lmstudio
@@ -229,11 +230,13 @@ def _client(
     registry = tmp_path / "projects.json"
     reg.register(PID, root, registry=registry)
     config = GlobalConfig.model_validate(
-        {
-            "local": {"model": MAIN, "secondModel": SECOND, **(local or {})},
-            "redaction": {"defaultProfile": str(tmp_path / "no-profile.yaml")},
-            **(extra or {}),
-        }
+        with_cloud(
+            {
+                "local": {"model": MAIN, "secondModel": SECOND, **(local or {})},
+                "redaction": {"defaultProfile": str(tmp_path / "no-profile.yaml")},
+                **(extra or {}),
+            }
+        )
     )
     runtime = None
     if cloud is not None:

@@ -192,9 +192,9 @@ def test_the_lookup_names_the_account(tmp_path: Path, monkeypatch: pytest.Monkey
     tool.write_text(f'#!/bin/sh\necho "$*" > {log}\necho {FAKE_KEY}\n')
     tool.chmod(0o755)
     monkeypatch.setattr(cloud_client, "find_security", lambda: str(tool))
-    assert cloud_client.read_keychain_key("groq", account="acme-dev") == (FAKE_KEY, "")
-    assert log.read_text().strip() == "find-generic-password -s groq -a acme-dev -w"
-    cloud_client.read_keychain_key("groq")
+    assert cloud_client.read_keychain_key("scopecraft-cloud", account="acme-dev") == (FAKE_KEY, "")
+    assert log.read_text().strip() == "find-generic-password -s scopecraft-cloud -a acme-dev -w"
+    cloud_client.read_keychain_key("scopecraft-cloud")
     assert f"-a {cloud_client.keychain_account()} -w" in log.read_text()
 
 

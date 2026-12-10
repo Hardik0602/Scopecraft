@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from config_fixture import with_cloud
 from scopecraft.config.loader import effective_config, load_project
 from scopecraft.config.models import GlobalConfig
 
@@ -36,7 +37,7 @@ def _assert_blocked(root: Path, reason_part: str) -> None:
     assert ctx.allow_cloud is False
     assert ctx.project_id is None
     assert reason_part in ctx.reason
-    eff = effective_config(GlobalConfig(), ctx)
+    eff = effective_config(GlobalConfig.model_validate(with_cloud()), ctx)
     assert eff.cloud_allowed is False
     assert eff.is_confidential is True
     assert "not identified" in eff.cloud_block_reason
@@ -50,7 +51,7 @@ def test_valid_project_is_identified(tmp_path: Path) -> None:
     assert ctx.project_id == "acme-widget-1a2b"
     assert ctx.allow_cloud is True
     assert ctx.is_confidential is False
-    assert effective_config(GlobalConfig(), ctx).cloud_allowed is True
+    assert effective_config(GlobalConfig.model_validate(with_cloud()), ctx).cloud_allowed is True
 
 
 def test_missing_folder(tmp_path: Path) -> None:

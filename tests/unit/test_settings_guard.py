@@ -12,12 +12,13 @@ from typing import Any
 
 import pytest
 
+from config_fixture import TEST_CLOUD
 from redaction_fixture import LEAK_PROFILE_YAML, PROJECT_ID, make_project
 from scopecraft.config.loader import ProjectContext, load_project
 from scopecraft.config.models import GlobalConfig
 from scopecraft.proxy.settings_guard import GuardResult, SettingsGuard
 
-MAIN, FB1 = "openai/gpt-oss-120b", "openai/gpt-oss-20b"
+MAIN, FB1 = "acme/remote-large", "acme/remote-small"
 #: Every company word in LEAK_PROFILE_YAML: none may appear in a message.
 PROFILE_CONTENT = ["acme", "globex", "bluebird", "initech", "acmelink", "example.internal"]
 
@@ -31,7 +32,7 @@ class Project:
         self.profile = eff.redaction_profile
         self.config = GlobalConfig.model_validate(
             {
-                "cloud": {"fallbackModels": [FB1]},
+                "cloud": {**TEST_CLOUD, "fallbackModels": [FB1]},
                 "redaction": {"defaultProfile": str(self.profile)},
             }
         )

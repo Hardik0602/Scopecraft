@@ -267,6 +267,19 @@ def test_refresh_pins_old_projects_hidden_agents_to_loaded(tmp_path: Path) -> No
     assert {a["model"]["model"] for n, a in after["agents"].items() if n != "title"} == {"loaded"}
 
 
+@pytest.fixture
+def scopecraft_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stand-in `scopecraft` on PATH, so the MCP command check does not depend on
+    whether this machine has the real command installed."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "scopecraft"
+    fake.write_text("#!/bin/sh\nexit 0\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
+
+@pytest.mark.usefixtures("scopecraft_on_path")
 def test_doctor_warns_when_the_hidden_agents_are_not_on_loaded(tmp_path: Path) -> None:
     """Review of a44c35e, finding 1: a project made before 2026-12-06 (agents on `local`)
     still lets a /cloud message send its title; doctor says how to update it."""
@@ -282,6 +295,7 @@ def test_doctor_warns_when_the_hidden_agents_are_not_on_loaded(tmp_path: Path) -
     assert "background requests" in warning
 
 
+@pytest.mark.usefixtures("scopecraft_on_path")
 def test_doctor_reads_the_model_key_like_the_proxy(tmp_path: Path) -> None:
     """Review of a44c35e..d29465d, finding 4: the proxy takes the part after the last
     `/` (`requested_slot`), so doctor must too, or it warns about a pin that works."""
