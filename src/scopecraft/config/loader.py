@@ -409,6 +409,8 @@ def _cloud_decision(global_config: GlobalConfig, project: ProjectContext) -> tup
         return False, "cloud.enabled is false"
     if not project.identified:
         return False, f"project not identified: {project.reason}"
+    if not global_config.cloud.configured:
+        return False, "no cloud provider set up (cloud.baseUrl and cloud.model)"
     if not project.allow_cloud:
         return False, "project.json has allowCloud: false"
     if not cloud_models(global_config, project):

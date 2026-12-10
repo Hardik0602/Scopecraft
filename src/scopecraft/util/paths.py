@@ -31,7 +31,7 @@ INDEX_FILE_SUFFIX = ".sqlite"
 def expand(path: str | os.PathLike[str]) -> Path:
     """Expand `~` and return an absolute path.
 
-    Environment variables are NOT expanded: a path written as `$GROQ_API_KEY` must
+    Environment variables are NOT expanded: a path written as `$CLOUD_API_KEY` must
     not turn a key into a path that error messages then print. Symlinks are not
     resolved, so messages show the path the user wrote.
     """

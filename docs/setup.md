@@ -4,8 +4,6 @@ This guide takes a Mac with nothing installed to a working Scopecraft session: a
 
 You do not need to be a programmer. You will copy commands into the Terminal app and click through a few installers. Do the steps **in order**; each one ends with a check, so if something goes wrong you notice it right away. Plan on an hour or more, most of it waiting for downloads.
 
-This guide has not yet been tested on a fresh Mac, so a label or message may differ from what you see; if so, note it and carry on with the closest match.
-
 ---
 
 ## 0. Before you start
@@ -112,7 +110,7 @@ Homebrew is a free installer for developer tools. Installing it also installs Ap
    opencode --version
    ```
 
-   It prints a version such as `opencode v2.4.4`. Scopecraft was tested with OpenCode 2.3.2 and 2.4.4.
+   It prints a version such as `opencode v2.4.4`. Scopecraft supports OpenCode 2.3.2 and 2.4.4.
 
 ---
 
@@ -121,7 +119,7 @@ Homebrew is a free installer for developer tools. Installing it also installs Ap
 Download each app from its official website, open the downloaded file, and drag the app into your **Applications** folder. The first time you open each one, macOS may ask whether you are sure: click **Open**.
 
 - **LM Studio** (lmstudio.ai/download): runs the AI model on your Mac. The same company also makes another app, **Bionic**; make sure the file you download is LM Studio (for example `LM-Studio-0.4.29-...-arm64.dmg`).
-- **OpenChamber** (openchamber.dev/download, or the releases page at github.com/openchamber/openchamber/releases; on an Apple silicon Mac pick the file ending in `mac-arm64.dmg`): the desktop app for OpenCode, where you chat with the assistant. Scopecraft was tested with OpenChamber 2.7.3 and 2.8.2. It uses the OpenCode you installed in step 1.
+- **OpenChamber** (openchamber.dev/download, or the releases page at github.com/openchamber/openchamber/releases; on an Apple silicon Mac pick the file ending in `mac-arm64.dmg`): the desktop app for OpenCode, where you chat with the assistant. Scopecraft supports OpenChamber 2.7.3 and 2.8.2. It uses the OpenCode you installed in step 1.
 - **Obsidian** (obsidian.md): to read the ServiceNow documentation and see your project's mind map.
 
 ---
@@ -156,7 +154,7 @@ It lists files including `README.md`, `config.example.yaml` and `pyproject.toml`
 pipx install --pip-args="-c $HOME/scopecraft/constraints.txt" ~/scopecraft
 ```
 
-The `-c ... constraints.txt` part installs exactly the library versions Scopecraft was tested with. It ends with `installed package scopecraft 0.1.0` and `These apps are now available - scopecraft`. Then:
+The `-c ... constraints.txt` part installs exactly the library versions Scopecraft uses. It ends with `installed package scopecraft 0.1.0` and `These apps are now available - scopecraft`. Then:
 
 ```bash
 pipx ensurepath
@@ -179,7 +177,7 @@ Keep the `~/scopecraft` folder: the next steps copy settings templates from it, 
 LM Studio's screens change a little between versions; if a label below is slightly different, pick the closest match.
 
 1. Open **LM Studio**. If it offers a first-run tour or to download a starter model, you can skip it.
-2. Click the **Discover** (magnifying glass) icon on the left. Search for the model for your Mac's memory and download it:
+2. Click the **Discover** (magnifying glass) icon on the left. Scopecraft has no built-in model: download any chat model that fits your Mac's memory. These two are recommended:
    - **24 GB or more:** Gemma 4 26B A4B QAT, `google/gemma-4-26b-a4b-qat` (about 15 GB).
    - **16 GB:** Qwen2.5 Coder 14B Instruct, MLX (about 8 GB).
    - **Optional, a second model:** you can also download a second, smaller model (for example the Qwen one on a 24 GB Mac) and pick it per chat (step 11). On a 24 GB Mac only one of them fits in memory at a time. You do not have to load or unload anything yourself: the Scopecraft proxy unloads one and loads the other when a chat needs it, so the first message after you switch waits a little (about 5 to 15 seconds) while the model loads.
@@ -209,14 +207,14 @@ Scopecraft's settings live in a hidden folder named `.scopecraft` in your home f
 scopecraft setup
 ```
 
-It lists the models LM Studio serves, numbered, then asks four questions. Press Return to keep the value in brackets.
+It lists the models LM Studio serves, numbered, then asks a few questions. Press Return to keep the value in brackets.
 
 1. **ServiceNow release family**, in lower case (for example `zurich`). If you are not sure, keep `brazil`.
-2. **Main local model:** type the number of the model you loaded in step 4.
+2. **Main local model:** type the number of the model you loaded in step 4 (the suggestion in brackets is the first model LM Studio serves). There is no built-in model, so this answer is required.
 3. **Second local model:** the number of a second model you can pick per chat, or `-` for none (you can add one later).
-4. **Cloud model:** press Return to keep `openai/gpt-oss-120b`. It is used only if you set up the cloud key in step 6 and allow the cloud for a project.
+4. **Cloud provider (optional):** press Return to skip it; everything then stays on your Mac. To use a cloud model, type your provider's OpenAI-compatible API address (it starts with `https://`; your provider's documentation lists it), then, when asked, the model id exactly as your provider names it. You can add, change or remove it later with `scopecraft models set`.
 
-It prints `Settings written to /Users/<you>/.scopecraft/config.yaml` and the three models. It also creates the redaction profile used in step 6. If LM Studio is not answering, it says so and you type the ids instead (as `curl` printed them in step 4).
+It prints `Settings written to /Users/<you>/.scopecraft/config.yaml` and the models. It also creates the redaction profile used in step 6. If LM Studio is not answering, it says so and you type the ids instead (as `curl` printed them in step 4).
 
 The ids must be exactly what LM Studio's server lists. If they do not match, the proxy asks LM Studio for a model it has not loaded: LM Studio then tries to load a second copy and usually stops with `insufficient system resources`.
 
@@ -242,25 +240,28 @@ The template contains made-up example names (`Acme Widgets`, `Project Bluebird`,
 
 ### Cloud key (optional)
 
-Without a cloud key everything stays on your Mac and the cloud is never used; you can skip the rest of this step. With one, you can send hard questions to a stronger cloud model (Groq's free plan; the model is `openai/gpt-oss-120b`), after Scopecraft has hidden confidential names and you have approved the exact text.
+Skip this if you did not choose a cloud provider in step 5: everything then stays on your Mac and the cloud is never used. With one, you can send hard questions to a stronger cloud model, after Scopecraft has hidden confidential names and you have approved the exact text.
 
-1. Go to **console.groq.com**, create an account, open **API Keys** and click **Create API Key**. Copy the key (it starts with `gsk_`). Groq shows it only once.
+You choose the provider and use **your own API key**; Scopecraft does not come with one. Any provider works if it offers an **OpenAI-compatible API** and a model that can **call tools** (the assistant searches the documentation through a tool).
+
+1. At your provider, create an API key and copy it. Most providers show a key only once.
 2. Store it in the macOS Keychain (your Mac's password store), set so that macOS asks you every time a program wants to read it (the `-T ""` part):
 
    ```bash
-   security add-generic-password -s groq -a "$USER" -T "" -w
+   security add-generic-password -s scopecraft-cloud -a "$USER" -T "" -w
    ```
 
-   It asks `password data for new item:`. Paste the key (**Cmd + V**; nothing shows) and press Return, then paste it again when asked to retype it and press Return. If it says the item already exists (you stored a key with an earlier version of this guide), remove the old one with `security delete-generic-password -s groq` and run the line again; if that old key was ever exported in a Terminal window, also create a new key at Groq and delete the old one there.
+   It asks `password data for new item:`. Paste the key (**Cmd + V**; nothing shows) and press Return, then paste it again when asked to retype it and press Return. If it says the item already exists, remove the old one with `security delete-generic-password -s scopecraft-cloud` and run the line again; if that old key was ever exported in a Terminal window, also create a new key at your provider and delete the old one there.
 3. Check that macOS now asks before giving the key out:
 
    ```bash
-   security find-generic-password -s groq -w > /dev/null
+   security find-generic-password -s scopecraft-cloud -w > /dev/null
    ```
 
    A macOS window asks whether `security` may use the item. Click **Deny**: Terminal then prints an error, which is right. From now on, allow it only when you have just started the proxy (step 8), never at any other time, and never click **Always Allow**.
+4. Set your plan's limits. Open `~/.scopecraft/config.yaml` and, under `cloud:`, set `maxRequestsPerMinute`, `maxTokensPerMinute` and `maxTokensPerDay` to what your provider's plan allows. The defaults are deliberately low; the proxy refuses a request that would go over them before asking you to approve it.
 
-**Never** put the key in a settings file, in `~/.zshrc` or `~/.zprofile`, or `export` it in a Terminal window: a key in a program's environment can be read by every other program you run, including the assistant. The proxy reads it straight from the Keychain when it starts (step 8). Before sending any client's code to the cloud, check that the client's contract allows sending (redacted) code to a third party; if not, choose "no" to the cloud question for that project (step 10).
+**Never** put the key in a settings file, in `~/.zshrc` or `~/.zprofile`, or `export` it in a Terminal window: a key in a program's environment can be read by every other program you run, including the assistant. The proxy reads it straight from the Keychain when it starts (step 8). Before sending any client's code to the cloud, read your provider's terms (whether it trains on your prompts, how long it keeps them and where) and check that the client's contract allows sending (redacted) code to a third party; if not, choose "no" to the cloud question for that project (step 10).
 
 ---
 
@@ -298,9 +299,9 @@ Open a **new Terminal window** (Cmd + N) just for the proxy and start it:
 scopecraft proxy start
 ```
 
-If you stored a cloud key in step 6, it first prints `Reading the cloud key from the Keychain item 'groq' ...` and macOS asks whether `security` may use the item (it may ask for your Mac's login password): click **Allow**, not **Always Allow**. Without a key (you skipped that part of step 6), no macOS window appears: the proxy prints `warning: no cloud key: there is no Keychain item with service 'groq'` and the cloud is simply not used. That is expected.
+If you chose a cloud provider and stored its key in step 6, it first prints `Reading the cloud key from the Keychain item 'scopecraft-cloud' ...` and macOS asks whether `security` may use the item (it may ask for your Mac's login password): click **Allow**, not **Always Allow**. Without a cloud provider, the Keychain is not asked and the `cloud:` line says `not set up`. With a provider but no key, the proxy prints `warning: no cloud key: there is no Keychain item with service 'scopecraft-cloud'` and the cloud is simply not used. Both are expected.
 
-It prints `scopecraft proxy 0.1.0 listening on http://127.0.0.1:8787`, the local model, and a `cloud:` line saying where the key came from, such as `key from the Keychain item 'groq'` (it never shows the key). Then it waits and prints one line for each request (which project, local or cloud, sizes; never your text).
+It prints `scopecraft proxy 0.1.0 listening on http://127.0.0.1:8787`, the local model, and a `cloud:` line saying where the key came from, such as `key from the Keychain item 'scopecraft-cloud'` (it never shows the key). Then it waits and prints one line for each request (which project, local or cloud, sizes; never your text).
 
 **Leave this window open.** Cloud approvals are asked in it. To stop the proxy, click in this window and press **Ctrl + C**. Next time, open a new window and run the same commands again.
 
@@ -317,8 +318,8 @@ scopecraft doctor
 It checks the whole setup, one line each:
 
 - `[ OK ]`: fine.
-- `[WARN]`: worth reading; a `fix:` line under it says what to do. If you skipped the cloud key in step 6, a `cloud` warning that the proxy has no key is expected; ignore it. `cloud key` says the proxy reads the key from the Keychain (doctor never reads it). If it warns that `GROQ_API_KEY` is set in this shell, remove any `export GROQ_API_KEY` line from `~/.zprofile` or `~/.zshrc` and open a new window.
-- `[SKIP]`: does not apply yet. Outside a project folder, `project` and `opencode` are skipped.
+- `[WARN]`: worth reading; a `fix:` line under it says what to do. If you chose a cloud provider but skipped its key in step 6, a `cloud` warning that the proxy has no key is expected; ignore it. `cloud key` says the proxy reads the key from the Keychain (doctor never reads it). If it warns that `SCOPECRAFT_CLOUD_API_KEY` is set in this shell, remove that `export` line from `~/.zprofile` or `~/.zshrc` and open a new window.
+- `[SKIP]`: does not apply yet. Outside a project folder, `project` and `opencode` are skipped; without a cloud provider, `cloud` and `cloud key` are skipped.
 - `[FAIL]`: must be fixed; follow its `fix:` line.
 
 The last line says how many checks failed. Aim for `0 failed`.
@@ -391,7 +392,7 @@ That is a working session. You can also use OpenCode in Terminal instead of Open
 
 ### Optional: cloud check
 
-Only if you stored a key (step 6), started the proxy with it (step 8), and answered yes to the cloud question (step 10). Use a made-up file, never client code:
+Only if you chose a cloud provider (step 5), stored its key (step 6), started the proxy with it (step 8), and answered yes to the cloud question (step 10). Use a made-up file, never client code:
 
 1. Create a test file in the project folder:
 
@@ -410,6 +411,15 @@ Only if you stored a key (step 6), started the proxy with it (step 8), and answe
 5. The answer appears in OpenChamber with the real names put back.
 
 If you do not answer within 2 minutes, nothing is sent and the assistant shows an error. That is the safe default.
+
+### Test your models before relying on them
+
+You choose the local models and the cloud provider, so quality, speed and reliability depend on your choice, your Mac and your provider's plan. Test them before you use Scopecraft for real work, and again after you change a model:
+
+1. **Local model:** ask three or four questions whose answers you know (for example how to call a script include from a client script, or how to query a table with `GlideRecord`). Check that the assistant searches the documentation, that the answer is right, and that it arrives fast enough for you.
+2. **Code:** run any script it writes in a non-production instance before you trust it.
+3. **Cloud model** (if you set one up): with the made-up file above, send a few `/cloud` questions. Check the answers, the time they take, and that your plan's limits are enough for how you work.
+4. If a model is weak or slow, pick another with `scopecraft models set` and test again.
 
 ### Optional: stop OpenCode's own model list download
 
@@ -464,7 +474,7 @@ It prints `0` too. If the first check says `0` and the second does not, the help
 **Changes:**
 
 - **Update Scopecraft:** get the new files (download the ZIP again and replace `~/scopecraft` with it, or run `git pull` inside `~/scopecraft`), then `pipx install --force --pip-args="-c $HOME/scopecraft/constraints.txt" ~/scopecraft`. Existing projects keep working. A project's `AGENTS.md` is never overwritten; to get a newer one, delete it and run `scopecraft init` in the project again.
-- **Change the models:** `scopecraft models set` in Terminal (or with flags, for example `scopecraft models set --second <id>` or `--no-second`). It keeps your settings file's comments, saves the old file as `config.yaml.bak`, and updates the model list in each project's `opencode.json`. Then restart the proxy (Ctrl + C, `scopecraft proxy start`) and start a new chat; quit and reopen OpenChamber if its model list did not change. `scopecraft models` shows the current models and whether the running proxy uses them.
+- **Change the models:** `scopecraft models set` in Terminal (or with flags, for example `scopecraft models set --second <id>` or `--no-second`; for the cloud, `--cloud-url <address> --cloud <id>`, just `--cloud <id>` to change the model at the same provider, or `--no-cloud`). It keeps your settings file's comments, saves the old file as `config.yaml.bak`, and updates the model list in each project's `opencode.json`. Then restart the proxy (Ctrl + C, `scopecraft proxy start`) and start a new chat; quit and reopen OpenChamber if its model list did not change. `scopecraft models` shows the current models and whether the running proxy uses them.
 - **Change the ServiceNow release:** edit `release:` in `~/.scopecraft/config.yaml`, then `scopecraft vault sync`. The old release's folder stays in the vault until you delete it.
 - **Add your own notes:** put markdown files in the `custom` folder inside `~/Obsidian/ServiceNowVault` (create it if missing), then `scopecraft vault reindex`. Search results label them as your own notes, never as official documentation.
 - **Leave parts of the documentation out:** set `docs.exclude` in the config (examples are in the file), then `scopecraft vault sync`.
@@ -487,6 +497,7 @@ It prints `0` too. If the first check says `0` and the second does not, the help
 | `doctor`: `second local model` not served; or a chat on the second model fails to load it | That model is not downloaded or loaded in LM Studio, or its id changed | Load it in LM Studio (step 4), or change or drop it with `scopecraft models set` |
 | A chat says `LM Studio could not load ...: ... insufficient system resources` | The model does not fit in memory next to what is already loaded. Scopecraft unloads only its own other model; models you loaded yourself in LM Studio stay (the message names them) | Unload those models in LM Studio (Developer view, eject), or close other large apps, then send the message again |
 | A chat says `this chat uses the second local model (local2), but local.secondModel is not set` | The chat picked the second model, but none is set (or it was removed) | Pick the main model in the chat, or set a second one with `scopecraft models set` and restart the proxy |
+| `proxy start`, `init` or `doctor`: `no main local model is set` | Setup was not finished, or `local.model` was removed from the settings | Run `scopecraft models set --main <id>` with an id LM Studio serves (steps 4 and 5) |
 | `scopecraft setup`: the config `already exists` | Setup only creates the settings | Use `scopecraft models set` to change the models, or edit the file |
 | `proxy start`: the port is already in use | A proxy is already running in another window | Use that window, or stop it there with Ctrl + C first |
 | `doctor`: `proxy` not running | The proxy window was closed or stopped | Start it again (step 8) |
@@ -503,16 +514,17 @@ Reasons in the proxy log (`reason=...`) and what to do:
 
 - `no_project_id`, `unknown_project`, `invalid_project_id`, `project_missing`, `project_invalid`, `project_id_mismatch`, `registry_unusable`: the proxy could not tell which project the request came from, so it answers locally and never uses the cloud. Run `scopecraft init` in the project folder again, then `scopecraft doctor`.
 - `allow_cloud_false`, `cloud_disabled`: the cloud is off for this project or for everything. That is your setting, not an error.
+- `cloud_not_configured`: no cloud provider is set up, so everything stays local. To add one, run `scopecraft models set` (step 5) and store its key (step 6).
 - `cloud_no_key`: the proxy has no key. Its window says why when it starts (no Keychain item, or the macOS prompt was denied or not answered). Store the key as in step 6, stop the proxy (Ctrl + C) and start it again, then click **Allow**.
 - `no_allowed_model`: the project's `allowedCloudModels` setting leaves no model to use.
 - `trigger_disabled`: `/cloud` was used, but asking for the cloud is turned off in `cloud.triggers`.
 - `settings_weakened`: since the proxy started, the project's settings or its redaction profile were changed in a way that hides less (for example the project is no longer confidential, the cloud was turned on, or a name was removed from the profile). The proxy blocks the cloud for that project so nobody, including the assistant, can loosen it unnoticed. If you made the change, stop the proxy (Ctrl + C) and start it again; if you did not, undo it.
-- `too_large_minute`, `day_limit`, `limit_wait_timeout`, `cloud_too_large`, `cloud_rate_limited`: the request does not fit the free plan's limits. Continue locally, or try later.
+- `too_large_minute`, `day_limit`, `limit_wait_timeout`, `cloud_too_large`, `cloud_rate_limited`: the request does not fit your plan's limits (the `cloud.max...` settings, step 6). Continue locally, try later, or raise the settings if your plan allows more.
 - `approval_denied`, `approval_timeout`, `approval_error`: you said no, did not answer in time, or the approval could not be asked. Nothing was sent.
 - `redaction_map_not_ignored`: the project's list of hidden names could be saved into git. Add a line `.scopecraft/` to the project's `.gitignore` file.
 - `redaction_map_outside_project`: `redactionMapPath` in the project's `.scopecraft/project.json` points outside that `.scopecraft/` folder, or `.scopecraft/` is a link to another folder (for example in iCloud). Set it back to `./.scopecraft/redaction.map.json`, and keep `.scopecraft/` a real folder in the project.
 - Other `redaction_...` reasons: hiding confidential names failed (for example a password it could not replace, an image, or a confidential tool name). Nothing was sent.
-- `cloud_key_rejected`, `cloud_client_blocked`: Groq refused the key, or its firewall refused the request. Run `scopecraft doctor` while the proxy runs; create a new key if needed (step 6).
+- `cloud_key_rejected`, `cloud_client_blocked`: your provider refused the key, or its firewall refused the request. Run `scopecraft doctor` while the proxy runs; create a new key if needed (step 6).
 
 ---
 
@@ -579,10 +591,10 @@ rm -rf ~/acme-widgets
 Remove the cloud key from the Keychain (only if you stored one in step 6):
 
 ```bash
-security delete-generic-password -s groq
+security delete-generic-password -s scopecraft-cloud
 ```
 
-Then delete the key on Groq's website too: go to **console.groq.com**, open **API Keys**, and delete it. If you do not want the account any more, delete it in Groq's settings.
+Then delete the key at your provider too (usually on an **API Keys** page in its console). If you do not want the account any more, delete it there as well.
 
 Remove the GitHub sign-in that git saved in the Keychain, only if you got the files with git (step 3, Way 2), git asked you for a token, and you had not used git with GitHub on this Mac before (otherwise this signs your own git out of GitHub):
 

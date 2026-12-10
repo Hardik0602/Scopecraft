@@ -133,7 +133,7 @@ class CloudRuntime:
         """Build the runtime. `scopecraft proxy start` passes the key (`load_key`); without
         one, it comes from `cloud.apiKeyEnv` only when the Keychain is not configured."""
         cloud = config.cloud
-        if key is None and read_env_key and not cloud.api_key_keychain_service:
+        if key is None and read_env_key and cloud.configured and not cloud.api_key_keychain_service:
             key = read_key(cloud)
         limiter = CloudLimiter(cloud, clock=clock, sleep=sleep)
         client = CloudClient(cloud, limiter, key=key, transport=transport, sleep=sleep)
@@ -155,7 +155,8 @@ async def cloud_status_payload(config: GlobalConfig, runtime: CloudRuntime) -> d
     usage = runtime.limiter.usage()
     data: dict[str, Any] = {
         "enabled": cloud.enabled,
-        "provider": cloud.provider,
+        "configured": cloud.configured,
+        "provider": cloud.provider_label,
         "models": list(cloud.models),
         "keyVariable": cloud.api_key_env,
         "keySource": key_label(cloud),
@@ -176,7 +177,7 @@ async def cloud_status_payload(config: GlobalConfig, runtime: CloudRuntime) -> d
         # The local model ids this proxy was started with, for `scopecraft models`.
         "localModels": {"main": config.local.model, "second": config.local.second_model},
     }
-    if cloud.enabled and runtime.client.key_present:
+    if cloud.enabled and cloud.configured and runtime.client.key_present:
         try:
             listing = await runtime.client.list_models()
         except UpstreamError as exc:

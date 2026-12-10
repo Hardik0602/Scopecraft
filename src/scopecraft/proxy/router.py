@@ -79,8 +79,9 @@ class RequestContext:
 def cloud_block_code(global_config: GlobalConfig, project: ProjectContext) -> str:
     """Return "" if cloud use is allowed for this project, else the reason code.
 
-    Cloud needs all three: the project was identified, `cloud.enabled` is true,
-    and the project's `allowCloud` is true, and one of the
+    Cloud needs all of these: the project was identified, `cloud.enabled` is true,
+    a provider is set up (`cloud.baseUrl` and `cloud.model`), the project's
+    `allowCloud` is true, and one of the
     configured cloud models is in the project's `allowedCloudModels`. When several
     fail, the project problem is reported first, because it is the one the user
     most likely needs to fix.
@@ -89,6 +90,8 @@ def cloud_block_code(global_config: GlobalConfig, project: ProjectContext) -> st
         return project.code or "project_invalid"
     if not global_config.cloud.enabled:
         return "cloud_disabled"
+    if not global_config.cloud.configured:
+        return "cloud_not_configured"
     if not project.allow_cloud:
         return "allow_cloud_false"
     if not cloud_models(global_config, project):

@@ -26,15 +26,15 @@ search:
 local:
   endpoint: http://127.0.0.1:1234/v1      # LM Studio server; must be 127.0.0.1, ::1 or localhost (local requests are not redacted)
   allowNonLoopback: false                 # true only if a server on another machine is trusted with confidential content
-  model: google/gemma-4-26b-a4b-qat       # main local model: the id LM Studio's server lists (curl -s http://127.0.0.1:1234/v1/models); needs ~15 GB. Change with `scopecraft models set`
-  secondModel: null                       # optional second local model id, picked per chat in OpenCode (shown as a second scopecraft model); e.g. Qwen2.5 Coder 14B, ~8 GB
+  model: ""                               # main local model: the id LM Studio's server lists (curl -s http://127.0.0.1:1234/v1/models). None is built in: `scopecraft setup` asks. Change with `scopecraft models set`
+  secondModel: null                       # optional second local model id, picked per chat in OpenCode (shown as a second scopecraft model), e.g. a smaller, faster model
   maxContextTokens: 16384                 # OpenCode's trimmed base prompt is ~3K tokens; load the model in LM Studio with at least this context
   requestTimeoutSeconds: 300              # how long the proxy waits for LM Studio on one request (1 to 3600)
   manageLoading: true                     # the proxy loads the model a chat needs (at maxContextTokens) and unloads Scopecraft's other model when LM Studio has no room; false: LM Studio loads models itself, at its default context
   loadTimeoutSeconds: 300                 # how long one model load may take (1 to 3600)
   requestDefaults: {}                     # fields added to every local request that does not set them, e.g. {reasoning_effort: none} for models that think by default
   backgroundRequest: {reasoning_effort: none}   # fields set on background requests only (chat titles, summaries, compaction), replacing the agent's: a thinking model then names a chat at once; a model that refuses a field gets the request again without it; {} turns it off
-  stripLeadingBlocks:                     # removed from the very start of a local answer (Gemma 4 streams this thinking block after tool results)
+  stripLeadingBlocks:                     # removed from the very start of a local answer (some models stream this thinking block after tool results)
     - start: "<|channel>"
       end: "<channel|>"
 
@@ -43,22 +43,26 @@ proxy:
   localToken: ""              # optional; when set, callers must send it in the X-Scopecraft-Token header (not needed for /health)
 
 cloud:
+  # Optional. Bring your own provider: any OpenAI-compatible API, with your own key.
+  # Until baseUrl and model are both set, the cloud is off and everything stays local.
+  # `scopecraft setup` and `scopecraft models set` fill these in. Test the model you pick
+  # before relying on it: quality, speed and limits vary by provider and model.
   enabled: true
-  provider: groq              # any OpenAI-compatible API; Groq chosen for its terms
-  baseUrl: https://api.groq.com/openai/v1   # https only; never put credentials in a URL
-  model: openai/gpt-oss-120b  # the best cloud model in testing
+  provider: ""                # optional label for messages; "" = the API's host name
+  baseUrl: ""                 # your provider's OpenAI-compatible API address; https only; never put credentials in a URL
+  model: ""                   # the model id as your provider names it
   fallbackModels: []          # add models only after a direct test call succeeds
-  maxRequestsPerMinute: 25    # Groq free plan allows 30 RPM
-  maxTokensPerMinute: 8000    # Groq free plan limit; a request estimated above it is refused before approval
-  maxTokensPerDay: 200000     # Groq free plan limit; the running proxy counts the last 24 hours (and starts at 0 when restarted)
+  maxRequestsPerMinute: 25    # set these three to your plan's limits; the defaults are deliberately low
+  maxTokensPerMinute: 8000    # a request estimated above it is refused before approval
+  maxTokensPerDay: 200000     # the running proxy counts the last 24 hours (and starts at 0 when restarted)
   tokenEstimateFactor: 1.0    # the chars/4 prompt estimate is multiplied by this (1.0 to 3.0); chars/4 is already high for agent requests
   requestTimeoutSeconds: 120  # how long the proxy waits for the cloud provider on one request (1 to 3600)
   maxRetryWaitSeconds: 30     # longest Retry-After honoured before the single retry (0 to 600)
-  apiKeyKeychainService: groq # macOS Keychain service the proxy reads the key from at start (macOS asks you to allow it).
+  apiKeyKeychainService: scopecraft-cloud  # macOS Keychain item the proxy reads your API key from at start (macOS asks you to allow it).
                               # The key then never sits in a process environment, which other programs can read.
                               # "" = read it from apiKeyEnv instead (other systems; weaker: while the proxy runs,
                               # any program you run can read the key from its environment, e.g. with `ps -E`).
-  apiKeyEnv: GROQ_API_KEY     # NAME of the environment variable used when apiKeyKeychainService is "", never the key itself.
+  apiKeyEnv: SCOPECRAFT_CLOUD_API_KEY  # NAME of the environment variable used when apiKeyKeychainService is "", never the key itself.
                               # Never export it in your shell profile; on a Mac, leave it unset.
   requireApproval: true       # pause and ask before any cloud send
   approvalMode: terminal      # approve each cloud request with y in the proxy's window (the only mode)

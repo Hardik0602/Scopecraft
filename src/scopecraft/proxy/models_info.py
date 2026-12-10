@@ -37,6 +37,8 @@ def models_info_text(
     )
     if not cloud.enabled:
         cloud_state = "off for every project (`cloud.enabled: false`)"
+    elif not cloud.configured:
+        cloud_state = "not set up, so everything stays local"
     elif not cloud_allowed:
         cloud_state = f"blocked for this project (reason: `{block_code}`)"
     elif not key_present:
@@ -52,8 +54,13 @@ def models_info_text(
         f"- Second local model: {second}"
         + (f" (`{SECOND_MODEL_KEY}` in the model list)" if local.second_model else "")
         + "\n"
-        f"- Cloud model: `{cloud.model}`{fallbacks}; cloud {cloud_state}\n\n"
-        "To change them, run `scopecraft models set` in Terminal (not in this chat), then "
+        + (
+            f"- Cloud model: `{cloud.model}`{fallbacks} ({cloud.provider_label}); "
+            f"cloud {cloud_state}\n\n"
+            if cloud.configured
+            else f"- Cloud model: none; cloud {cloud_state}\n\n"
+        )
+        + "To change them, run `scopecraft models set` in Terminal (not in this chat), then "
         "stop the proxy (Ctrl-C) and start it again with `scopecraft proxy start`, and "
         "start a new chat. This chat command changes nothing.\n"
     )
