@@ -1,0 +1,76 @@
+# Copy to ~/.scopecraft/config.yaml and edit. Never put an API key in this file.
+# Override the location with the SCOPECRAFT_CONFIG environment variable.
+
+instance:
+  release: brazil             # release family; selects the docs branch (e.g. yokohama, zurich, australia, brazil)
+                              # check the branch exists: git ls-remote --heads https://github.com/ServiceNow/ServiceNowDocs.git
+  edition: ""                 # optional
+  alias: "dev-instance"       # label only; no URLs or credentials
+
+docs:
+  repo: https://github.com/ServiceNow/ServiceNowDocs.git
+  branchMap: {}               # optional override: release -> branch
+  clonePath: ~/.scopecraft/docs-cache
+  vaultPath: ~/Obsidian/ServiceNowVault   # Obsidian vault folder: docs per release, custom notes, project mind maps
+  includeNowSdkExplain: true
+  skipEmptyFiles: true
+  customDir: custom           # your own notes: <vaultPath>/<customDir>/ ; sync never touches it, the index includes it
+  exclude: []                 # globs relative to the release folder, left out of the vault and index; `**` = any folders, e.g. ["better-together/**"]
+  syncWarnAfterDays: 31       # `scopecraft doctor` warns when the last `vault sync` is older than this
+
+search:
+  indexPath: ~/.scopecraft/index   # search index, one <release>.sqlite file per release; must be outside the vault and docs.clonePath
+  topK: 5                     # results one search returns (1 to 10)
+  maxResultChars: 2000        # cap on the text one search returns, so the local model's context stays small (200 to 20000)
+
+local:
+  endpoint: http://127.0.0.1:1234/v1      # LM Studio server; must be 127.0.0.1, ::1 or localhost (local requests are not redacted)
+  allowNonLoopback: false                 # true only if a server on another machine is trusted with confidential content
+  model: google/gemma-4-26b-a4b-qat       # main local model: the id LM Studio's server lists (curl -s http://127.0.0.1:1234/v1/models); needs ~15 GB. Change with `scopecraft models set`
+  secondModel: null                       # optional second local model id, picked per chat in OpenCode (shown as a second scopecraft model); e.g. Qwen2.5 Coder 14B, ~8 GB
+  maxContextTokens: 16384                 # OpenCode's trimmed base prompt is ~3K tokens; load the model in LM Studio with at least this context
+  requestTimeoutSeconds: 300              # how long the proxy waits for LM Studio on one request (1 to 3600)
+  manageLoading: true                     # the proxy loads the model a chat needs (at maxContextTokens) and unloads Scopecraft's other model when LM Studio has no room; false: LM Studio loads models itself, at its default context
+  loadTimeoutSeconds: 300                 # how long one model load may take (1 to 3600)
+  requestDefaults: {}                     # fields added to every local request that does not set them, e.g. {reasoning_effort: none} for models that think by default
+  backgroundRequest: {reasoning_effort: none}   # fields set on background requests only (chat titles, summaries, compaction), replacing the agent's: a thinking model then names a chat at once; a model that refuses a field gets the request again without it; {} turns it off
+  stripLeadingBlocks:                     # removed from the very start of a local answer (Gemma 4 streams this thinking block after tool results)
+    - start: "<|channel>"
+      end: "<channel|>"
+
+proxy:
+  listen: 127.0.0.1:8787
+  localToken: ""              # optional; when set, callers must send it in the X-Scopecraft-Token header (not needed for /health)
+
+cloud:
+  enabled: true
+  provider: groq              # any OpenAI-compatible API; Groq chosen for its terms
+  baseUrl: https://api.groq.com/openai/v1   # https only; never put credentials in a URL
+  model: openai/gpt-oss-120b  # the best cloud model in testing
+  fallbackModels: []          # add models only after a direct test call succeeds
+  maxRequestsPerMinute: 25    # Groq free plan allows 30 RPM
+  maxTokensPerMinute: 8000    # Groq free plan limit; a request estimated above it is refused before approval
+  maxTokensPerDay: 200000     # Groq free plan limit; the running proxy counts the last 24 hours (and starts at 0 when restarted)
+  tokenEstimateFactor: 1.0    # the chars/4 prompt estimate is multiplied by this (1.0 to 3.0); chars/4 is already high for agent requests
+  requestTimeoutSeconds: 120  # how long the proxy waits for the cloud provider on one request (1 to 3600)
+  maxRetryWaitSeconds: 30     # longest Retry-After honoured before the single retry (0 to 600)
+  apiKeyKeychainService: groq # macOS Keychain service the proxy reads the key from at start (macOS asks you to allow it).
+                              # The key then never sits in a process environment, which other programs can read.
+                              # "" = read it from apiKeyEnv instead (other systems; weaker: while the proxy runs,
+                              # any program you run can read the key from its environment, e.g. with `ps -E`).
+  apiKeyEnv: GROQ_API_KEY     # NAME of the environment variable used when apiKeyKeychainService is "", never the key itself.
+                              # Never export it in your shell profile; on a Mac, leave it unset.
+  requireApproval: true       # pause and ask before any cloud send
+  approvalMode: terminal      # approve each cloud request with y in the proxy's window (the only mode)
+  approvalTimeoutSeconds: 120 # no answer = deny
+  failClosed: true            # must stay true; any redaction, policy or approval error blocks the cloud call
+  triggers: [user_request, local_error, context_overflow, complex_architecture]
+  complexArchitecturePatterns: ["architecture", "design review", "integration design"]  # matched against the latest user message only
+
+redaction:
+  defaultProfile: ~/.scopecraft/redaction/default.yaml   # holds your company terms; keep it out of any repo
+  secretsScan: true          # second-pass secrets scan before any cloud call; cannot be turned off (false is rejected)
+  mapLockTimeoutSeconds: 10  # how long a cloud request waits for the project's redaction map lock before it is blocked
+
+mindmap:
+  outputDir: ""               # blank = <docs.vaultPath>/projects ; set another folder to keep confidential maps out of a synced vault
